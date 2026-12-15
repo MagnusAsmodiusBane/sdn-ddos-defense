@@ -1,0 +1,15 @@
+# Two minutes to check that everything works: a short burst of each attack and a flash crowd.
+name: smoke
+duration: 120       # seconds
+seed: 1
+syn_cookies: false  # on web, so the SYN flood visibly hurts it (Linux turns them on by default)
+normal:             # runs for the whole scenario
+  http: {hosts: [h1, h6], rate: 2}   # requests per second, per host
+  udp:  {hosts: [h3], rate: 2}
+  bulk: {hosts: [h8], mbps: 2}
+  ping: {hosts: [h11]}
+events:
+  - {start: 20, end: 40, attack: syn, from: [h5], target: web, rate: 1000, spoof: 10.0.0.250}
+  - {start: 50, end: 65, attack: udp, from: [h9, h10], target: udpsvc, rate: 2000}
+  - {start: 75, end: 90, flash_crowd: {hosts: [h1, h2, h3, h4], rate: 10}}
+  - {start: 100, end: 110, attack: icmp, from: [h9, h12], target: web, rate: 300, spoof: random}

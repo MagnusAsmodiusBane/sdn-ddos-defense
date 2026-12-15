@@ -1,0 +1,21 @@
+# Ten minutes: 50 s of each kind of attack, a flash crowd, and normal traffic throughout.
+name: demo
+duration: 600       # seconds
+seed: 7
+syn_cookies: false  # on web, so the SYN flood visibly hurts it (Linux turns them on by default)
+normal:             # runs for the whole scenario
+  http: {hosts: [h1, h2, h3, h6], rate: 2}   # requests per second, per host
+  udp:  {hosts: [h4, h7], rate: 2}
+  bulk: {hosts: [h8], mbps: 3}
+  ping: {hosts: [h11]}
+events:
+  # 1,000 SYNs/s from one fake address fill web's queue of half-open connections
+  - {start: 80, end: 130, attack: syn, from: [h5], target: web, rate: 1000, spoof: 10.0.0.250}
+  # 2 hosts x 2,000 packets/s x 512 bytes: about 18 Mbps into the 20 Mbps link to the servers
+  - {start: 180, end: 230, attack: udp, from: [h9, h10], target: udpsvc, rate: 2000}
+  # a legitimate surge, not an attack: 8 hosts join within 10 s, about 10x normal web traffic
+  - {start: 280, end: 330, flash_crowd: {hosts: [h1, h2, h3, h4, h6, h7, h8, h11], rate: 10}}
+  # a new fake source on every packet makes every packet a new flow, so each one goes to the controller
+  - {start: 380, end: 430, attack: icmp, from: [h9, h12], target: web, rate: 300, spoof: random}
+  # low-rate and distributed: 6 hosts, each under a third of the first UDP flood's rate, about 16 Mbps together
+  - {start: 480, end: 530, attack: udp, from: [h1, h3, h5, h9, h10, h12], target: udpsvc, rate: 600}
