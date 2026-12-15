@@ -11,8 +11,8 @@ A scenario file (see scenarios/demo.yaml) gives:
     name, duration (seconds), seed, and optionally syn_cookies (Linux's default is true)
     normal:  traffic for the whole run: http and udp {hosts, rate}, bulk {hosts, mbps}, ping {hosts}
     events:  attacks {start, end, attack: syn/udp/icmp, from, target: web/udpsvc, rate, spoof, size}
-             and flash crowds {start, end, flash_crowd: {hosts, rate, ramp}}, where the hosts
-             join one by one over `ramp` seconds (10 by default)
+             and flash crowds {start, end, flash_crowd: {hosts, rate, ramp}}, where the hosts join
+             one by one over `ramp` seconds (by default 10, or half the crowd's length if shorter)
 
 Each run writes data/runs/<name>-seed<seed>-<date>-<time>/:
     labels.csv    ground truth: what was happening in each stretch of time
@@ -302,6 +302,14 @@ def execute(net, s, launches, stretches, run_dir):
         for f in {log, out}:
             f.close()  # the process has its own copy
 
+    stopped = []  # servers that died during the run
+
+    def check_servers(t):
+        for launch, proc in procs:
+            if launch.name.startswith("server_") and proc.poll() is not None and launch.name not in stopped:
+                stopped.append(launch.name)
+                print(f"{t:>7g} s  WARNING: {launch.name} has stopped, see logs/{launch.name}.log", flush=True)
+
     try:
         for launch in launches:
             if launch.at is None:
@@ -312,13 +320,15 @@ def execute(net, s, launches, stretches, run_dir):
             wait_until(t0, t)
             for text in notes.get(t, []):
                 print(f"{t:>7g} s  {text}", flush=True)
+            check_servers(t)
             for launch in by_time.get(t, []):
                 start(launch)
         wait_until(t0, duration + GRACE_S)
+        check_servers(duration + GRACE_S)
     finally:
         stop_all(procs)
-    failed = [launch.name for launch, proc in procs
-              if proc.returncode != 0 and not launch.name.startswith("server_")]
+    failed = stopped + [launch.name for launch, proc in procs
+                        if proc.returncode != 0 and not launch.name.startswith("server_")]
     return t0, failed
 
 
@@ -346,15 +356,26 @@ def print_summary(run_dir, stretches, t0):
     def ok_share(rows):
         return f"{100 * sum(r['outcome'] == 'ok' for r in rows) / len(rows):.0f}%" if rows else "-"
 
+    def latency(rows):
+        """Median and 95th percentile of the successful requests, as normal.py computes them."""
+        ok = sorted(float(r["latency_ms"]) for r in rows if r["outcome"] == "ok")
+        if not ok:
+            return "-", "-"
+        return f"{statistics.median(ok):.1f} ms", f"{ok[min(len(ok) - 1, int(0.95 * len(ok)))]:.1f} ms"
+
     print(f"\nHow the normal clients fared:\n{'seconds':>11}  {'what was happening':<24}"
           f"{'web ok':>7}{'median':>10}{'p95':>10}{'udp ok':>8}")
     for a, b, label, tag in stretches:
         h = [r for r in http if t0 + a <= float(r["time"]) < t0 + b]
         u = [r for r in udp if t0 + a <= float(r["time"]) < t0 + b]
-        ok = sorted(float(r["latency_ms"]) for r in h if r["outcome"] == "ok")
-        median = f"{statistics.median(ok):.1f} ms" if ok else "-"
-        p95 = f"{ok[min(len(ok) - 1, int(0.95 * len(ok)))]:.1f} ms" if ok else "-"  # as normal.py does
+        median, p95 = latency(h)
         print(f"{a:>5g}-{b:<5g}  {what(label, tag):<24}{ok_share(h):>7}{median:>10}{p95:>10}{ok_share(u):>8}")
+
+    flash = read_csvs(sorted((run_dir / "flash").glob("http_*.csv")))
+    if flash:
+        median, p95 = latency(flash)
+        print(f"\nFlash-crowd clients: {len(flash)} web requests, {ok_share(flash)} ok, "
+              f"median {median}, p95 {p95}")
 
     attacks = read_csvs([run_dir / "attacks.csv"])
     if attacks:

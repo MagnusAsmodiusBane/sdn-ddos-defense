@@ -41,7 +41,12 @@ def serve_udp(port):
         print(f"UDP service listening on port {port}", flush=True)
         while True:
             data, sender = sock.recvfrom(2048)
-            sock.sendto(data, sender)  # reply with the same bytes
+            try:
+                sock.sendto(data, sender)  # reply with the same bytes
+            except OSError:
+                # Some senders can't be answered, such as source port 0, which hping3 reaches
+                # once every 65,536 packets. Skip them, as a real service would.
+                continue
 
 
 def main():
