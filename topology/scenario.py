@@ -152,7 +152,8 @@ def plan(s, ips, run_dir):
     ]
     for i, _ in enumerate(bulk_hosts):  # an iperf3 server handles one client at a time
         port = FIRST_IPERF_PORT + i
-        launches.append(Launch(None, "web", ["iperf3", "-s", "-p", port], f"server_iperf3_{port}", None))
+        # -J: the server's results reach the client's file as JSON, with each second's numbers
+        launches.append(Launch(None, "web", ["iperf3", "-s", "-p", port, "-J"], f"server_iperf3_{port}", None))
 
     for kind in ("http", "udp"):
         spec = normal.get(kind) or {}

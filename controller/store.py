@@ -17,6 +17,10 @@ class Store:
     def __init__(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
+        # Write-ahead logging without a disk sync on every commit: a commit takes
+        # microseconds instead of milliseconds. A crash can lose the last rows.
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
         self.lock = threading.Lock()
         self.create("features", FEATURE_COLUMNS)
         self.create("ports", PORT_COLUMNS)

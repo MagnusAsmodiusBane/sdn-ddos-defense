@@ -1,19 +1,19 @@
 """Turn two polls of one switch's counters into one row of features.
 
 A snapshot is one poll of one switch as plain data (telemetry.py builds it):
-    {"time": 1797336000.12, "dpid": 1, "packet_ins": 3,
+    {"time": 1797336000.12, "dpid": 1,
      "flows": [{"priority": 10, "match": {"eth_type": 2048, "ipv4_src": "10.0.0.1",
                 "ipv4_dst": "10.0.0.100", "ip_proto": 6},
                 "packets": 12, "bytes": 3456, "duration": 4.52}, ...],
      "ports": [{"port": 1, "rx_packets": 10, "tx_packets": 9, "rx_bytes": 900,
                 "tx_bytes": 800, "rx_dropped": 0, "tx_dropped": 0}, ...]}
-"packet_ins" counts the packet-ins since the previous poll. os-ken stays out of
-this file, so unit tests can feed it recorded snapshots.
+os-ken stays out of this file, so unit tests can feed it recorded snapshots.
 """
 import math
 import statistics
 from collections import Counter
 
+TABLE_MISS_PRIORITY = 0  # the rule that sends unmatched packets to the controller
 FORWARD_PRIORITY = 10  # the forwarding rules controller/app.py installs
 IPV4 = 0x0800
 TCP, UDP, ICMP = 6, 17, 1
@@ -28,11 +28,13 @@ COLUMNS = [
     "busiest_port_share",
     "active_flows",          # IPv4 forwarding rules on the switch
     "new_flows_per_s",       # rules installed since the last poll: spoofed floods make many
-    "packet_ins_per_s",      # packets sent to the controller: load on the controller itself
+    "packet_ins_per_s",      # packets the switch sent to the controller: load on the controller itself
     "median_pkts_per_flow",  # spoofed floods give 1 or 2 packets per rule
     "two_way_share",         # share of packets on rules whose reverse rule is also busy
-    "src_entropy",           # how spread out the senders are, in bits
+    "src_entropy",           # how spread out the senders' packets are, in bits
     "dst_entropy",           # low when many senders aim at one victim
+    "new_src_entropy",       # the same over rules new since the last poll, one count each:
+    "new_dst_entropy",       # a spoofed flood's packets go to the controller, not through rules
     "top_src_share",         # share of the biggest single sender
     "tcp_share",
     "udp_share",
@@ -46,6 +48,15 @@ def flow_key(flow):
     if flow["priority"] != FORWARD_PRIORITY or match.get("eth_type") != IPV4 or "ipv4_src" not in match:
         return None
     return match["ipv4_src"], match["ipv4_dst"], match.get("ip_proto", 0)
+
+
+def table_misses(snapshot):
+    """Packets the switch has sent to the controller, as counted by its table-miss rule.
+
+    Counting at the switch is right even when the controller falls behind,
+    which a count of the packet-ins the controller has handled is not.
+    """
+    return sum(f["packets"] for f in snapshot["flows"] if f["priority"] == TABLE_MISS_PRIORITY)
 
 
 def entropy(counts):
@@ -69,22 +80,27 @@ def port_rates(prev, curr):
 
 
 def flow_packets(prev, curr):
-    """Packets each IPv4 rule matched since the last poll, and how many rules are new."""
-    dt = curr["time"] - prev["time"]
+    """Packets each IPv4 rule matched since the last poll, and the rules that are new.
+
+    A rule is new if the last poll didn't have it, or if its count went down
+    because it expired and came back. A rule's age can't tell: each repeat of
+    the same rule from the controller resets the age but keeps the count.
+    """
     before = {}
     for flow in prev["flows"]:
         if key := flow_key(flow):
             before[key] = flow["packets"]
-    window, new = {}, 0
+    window, new = {}, []
     for flow in curr["flows"]:
         key = flow_key(flow)
         if key is None:
             continue
-        fresh = flow["duration"] < dt  # installed since the last poll
-        new += fresh
-        old = 0 if fresh else before.get(key, 0)
-        # A rule that expired and came back starts counting from 0 again.
-        window[key] = flow["packets"] - old if flow["packets"] >= old else flow["packets"]
+        old = before.get(key)
+        if old is None or flow["packets"] < old:
+            new.append(key)
+            window[key] = flow["packets"]
+        else:
+            window[key] = flow["packets"] - old
     return window, new
 
 
@@ -121,12 +137,14 @@ def compute(prev, curr):
         "busiest_port": busiest,
         "busiest_port_share": rx[busiest] / pkts if pkts else 0.0,
         "active_flows": len(window),
-        "new_flows_per_s": new / dt,
-        "packet_ins_per_s": curr["packet_ins"] / dt,
+        "new_flows_per_s": len(new) / dt,
+        "packet_ins_per_s": max(table_misses(curr) - table_misses(prev), 0) / dt,
         "median_pkts_per_flow": statistics.median(lifetime) if lifetime else 0.0,
         "two_way_share": share(two_way),
         "src_entropy": entropy(by_src),
         "dst_entropy": entropy(by_dst),
+        "new_src_entropy": entropy(Counter(src for src, _, _ in new)),
+        "new_dst_entropy": entropy(Counter(dst for _, dst, _ in new)),
         "top_src_share": share(max(by_src.values())) if total else 0.0,
         "tcp_share": share(by_proto[TCP]),
         "udp_share": share(by_proto[UDP]),

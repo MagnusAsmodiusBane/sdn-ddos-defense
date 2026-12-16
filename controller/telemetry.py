@@ -3,8 +3,11 @@
 Every few seconds (--poll, 2 by default) the controller asks each switch for
 its flow statistics and port statistics. When both replies are in, the
 features of the time since the previous poll go to SQLite (store.py), one row
-per switch. Packet-ins are counted between polls. Every 10 s a summary line
-shows that telemetry is running.
+per switch. Every 10 s a summary line shows that telemetry is running.
+
+This app doesn't listen for packet-ins: each switch's table-miss rule already
+counts them. An app that listens is handed every packet-in, and when it is busy
+with a large stats reply, its full event queue holds up forwarding.
 """
 import json
 import os
@@ -51,7 +54,6 @@ class Telemetry(app_manager.OSKenApp):
         self.datapaths = {}   # dpid -> datapath of each connected switch
         self.pending = {}     # dpid -> the poll still waiting for replies
         self.previous = {}    # dpid -> the last complete snapshot
-        self.packet_ins = {}  # dpid -> packet-ins since the last poll
         self.latest = {}      # dpid -> the last feature row, for the summary line
         self.cpu = 0.0        # the controller's CPU use, as a share of one core
         hub.spawn(self.poll_loop)
@@ -67,14 +69,8 @@ class Telemetry(app_manager.OSKenApp):
             elif self.datapaths.get(dp.id) is dp:
                 del self.datapaths[dp.id]
             # A switch that (re)connects starts its counters from zero.
-            for table in (self.pending, self.previous, self.packet_ins, self.latest):
+            for table in (self.pending, self.previous, self.latest):
                 table.pop(dp.id, None)
-
-    @set_ev_cls(ofp_event.EventOFPPacketIn, MAIN_DISPATCHER)
-    def on_packet_in(self, ev):
-        dpid = ev.msg.datapath.id
-        with self.lock:
-            self.packet_ins[dpid] = self.packet_ins.get(dpid, 0) + 1
 
     def poll_loop(self):
         wall, cpu = time.time(), time.process_time()
@@ -131,9 +127,7 @@ class Telemetry(app_manager.OSKenApp):
             if len(poll["done"]) < 2:
                 return
             del self.pending[dp.id]
-            snapshot = {"time": time.time(), "dpid": dp.id, "packet_ins": self.packet_ins.get(dp.id, 0),
-                        "flows": poll["flows"], "ports": poll["ports"]}
-            self.packet_ins[dp.id] = 0
+            snapshot = {"time": time.time(), "dpid": dp.id, "flows": poll["flows"], "ports": poll["ports"]}
             prev, self.previous[dp.id] = self.previous.get(dp.id), snapshot
         self.save(prev, snapshot)
 

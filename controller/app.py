@@ -11,7 +11,7 @@
 from os_ken.base import app_manager
 from os_ken.controller import ofp_event
 from os_ken.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, set_ev_cls
-from os_ken.lib.packet import ether_types, ethernet, ipv4, packet
+from os_ken.lib.packet import ether_types, ethernet, ipv4
 from os_ken.ofproto import ofproto_v1_3
 
 PRIORITY_TABLE_MISS = 0
@@ -25,6 +25,7 @@ class LearningSwitch(app_manager.OSKenApp):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.mac_to_port: dict[int, dict[str, int]] = {}
+        self.errors: dict[tuple[int, int], int] = {}
 
     @set_ev_cls(ofp_event.EventOFPSwitchFeatures, CONFIG_DISPATCHER)
     def on_switch_features(self, ev):
@@ -42,9 +43,15 @@ class LearningSwitch(app_manager.OSKenApp):
         parser, ofp = dp.ofproto_parser, dp.ofproto
         in_port = msg.match["in_port"]
 
-        pkt = packet.Packet(msg.data)
-        eth = pkt.get_protocol(ethernet.ethernet)
-        if eth is None or eth.ethertype == ether_types.ETH_TYPE_LLDP:
+        # Read only the Ethernet and IPv4 headers. os-ken's full decoder also
+        # guesses what a UDP payload is from its port, and a flood's payload
+        # sent to port 4789 or 6081 fails as a broken VXLAN or GENEVE header.
+        try:
+            eth, _, rest = ethernet.ethernet.parser(msg.data)
+            ip = ipv4.ipv4.parser(rest)[0] if eth.ethertype == ether_types.ETH_TYPE_IP else None
+        except Exception:  # too short or too broken to read
+            return
+        if eth.ethertype == ether_types.ETH_TYPE_LLDP:
             return
 
         # Learn where the sender lives, then look up the receiver.
@@ -56,7 +63,6 @@ class LearningSwitch(app_manager.OSKenApp):
         # Once the receiver's port is known, install a rule so the switch
         # forwards the rest of this conversation without asking again.
         if out_port != ofp.OFPP_FLOOD:
-            ip = pkt.get_protocol(ipv4.ipv4)
             if ip is not None:
                 match = parser.OFPMatch(eth_type=ether_types.ETH_TYPE_IP,
                                         ipv4_src=ip.src, ipv4_dst=ip.dst,
@@ -69,6 +75,19 @@ class LearningSwitch(app_manager.OSKenApp):
         # The rule only covers later packets, so send this one on by hand.
         dp.send_msg(parser.OFPPacketOut(datapath=dp, buffer_id=ofp.OFP_NO_BUFFER,
                                         in_port=in_port, actions=actions, data=msg.data))
+
+    @set_ev_cls(ofp_event.EventOFPErrorMsg, [CONFIG_DISPATCHER, MAIN_DISPATCHER])
+    def on_error(self, ev):
+        """A switch refused a message, such as a rule. os-ken only logs these at DEBUG."""
+        msg = ev.msg
+        ofp = msg.datapath.ofproto
+        key = (msg.type, msg.code)
+        self.errors[key] = count = self.errors.get(key, 0) + 1
+        if count == 1 or count % 100 == 0:  # the first one, then every 100th
+            refused = ofp.ofp_msg_type_to_str(msg.data[1]) if len(msg.data) > 1 else "a message"
+            self.logger.warning("switch %016x refused %s: %s, %s (%d so far)", msg.datapath.id, refused,
+                                ofp.ofp_error_type_to_str(msg.type),
+                                ofp.ofp_error_code_to_str(msg.type, msg.code), count)
 
     @staticmethod
     def add_flow(dp, priority, match, actions, idle_timeout):
