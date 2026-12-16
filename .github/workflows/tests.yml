@@ -1,0 +1,11 @@
+# Runs the unit tests on every push and pull request. Mininet isn't needed:
+# the tests use hand-made polls and polls recorded from a real run.
+name: tests
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv run --locked pytest
