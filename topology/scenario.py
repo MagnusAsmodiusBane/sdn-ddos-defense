@@ -162,9 +162,12 @@ def plan(s, ips, run_dir):
                 "--out", run_dir / "normal" / f"{kind}_{host}.csv", "--seed", next(seeds),
             ], f"normal_{kind}_{host}", None))
     for i, host in enumerate(bulk_hosts):
+        # --fq-rate has the kernel pace the transfer: no bursts, and unlike -b it never
+        # speeds up to make up for time lost in a stall. The server's side of the
+        # results (bytes received each second) goes in the same JSON file.
         launches.append(Launch(0, host, [
             "iperf3", "-c", ips["web"], "-p", FIRST_IPERF_PORT + i, "-t", duration,
-            "-b", f"{normal['bulk']['mbps']}M", "-J",
+            "--fq-rate", f"{normal['bulk']['mbps']}M", "--get-server-output", "-J",
         ], f"normal_bulk_{host}", run_dir / "normal" / f"bulk_{host}.json"))
     for host in (normal.get("ping") or {}).get("hosts", []):
         launches.append(Launch(0, host, ["ping", "-D", "-O", "-i", 1, "-w", duration, ips["web"]],
