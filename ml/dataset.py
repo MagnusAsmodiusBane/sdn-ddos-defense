@@ -36,7 +36,8 @@ from controller.store import FEATURE_COLUMNS  # noqa: E402
 
 INTEGERS = ["dpid", "busiest_port", "active_flows"]  # SQLite gives back every number as a float
 SHOW = [  # (column, heading, decimals) for the table of averages per stretch
-    ("pkts_per_s", "pkt/s", 0), ("active_flows", "rules", 0), ("new_flows_per_s", "new/s", 1),
+    ("pkts_per_s", "pkt/s", 0), ("avg_pkt_size", "pkt B", 0), ("active_flows", "rules", 0),
+    ("new_flows_per_s", "new/s", 1),
     ("packet_ins_per_s", "pktin/s", 1), ("new_src_entropy", "new src", 2), ("top_src_share", "top src", 2),
     ("two_way_share", "2-way", 2), ("udp_share", "udp", 2), ("controller_cpu", "cpu", 2),
 ]

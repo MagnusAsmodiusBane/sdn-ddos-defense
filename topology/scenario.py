@@ -45,7 +45,7 @@ try:
 except ImportError:
     sys.exit("This needs PyYAML: sudo apt install -y python3-yaml")
 
-from lab import LabTopo, disable_ipv6  # noqa: E402
+from lab import LabTopo, prepare_hosts  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 TRAFFIC = REPO / "traffic"
@@ -424,7 +424,11 @@ def start_network():
                   link=TCLink, controller=None)
     net.addController("c0", controller=RemoteController, ip="127.0.0.1", port=6653)
     net.start()
-    disable_ipv6(net)
+    try:
+        prepare_hosts(net)
+    except RuntimeError as e:
+        net.stop()
+        sys.exit(str(e))
     if not net.waitConnected(timeout=15):
         net.stop()
         sys.exit("The switches could not reach the controller at 127.0.0.1:6653. Is it running?")
@@ -474,7 +478,7 @@ def main():
         return
     if os.geteuid() != 0:
         sys.exit("Mininet needs root: run this with sudo (--dry-run works without it).")
-    missing = [tool for tool in ("hping3", "iperf3", "ping") if shutil.which(tool) is None]
+    missing = [tool for tool in ("hping3", "iperf3", "ping", "ethtool") if shutil.which(tool) is None]
     if missing:
         sys.exit(f"Install these first: sudo apt install -y {' '.join(missing)}")
 
