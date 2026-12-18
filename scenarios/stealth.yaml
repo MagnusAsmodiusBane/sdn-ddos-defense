@@ -1,0 +1,20 @@
+# Five minutes of attacks that are harder to tell from normal traffic: low rates, many senders,
+# and a flash crowd bigger than any of them that is not an attack.
+name: stealth
+duration: 300       # seconds
+seed: 1
+# syn_cookies is left at Linux's default (on), as on most real servers
+normal:             # runs for the whole scenario
+  http: {hosts: [h1, h2, h3, h6], rate: 2}   # requests per second, per host
+  udp:  {hosts: [h4, h7], rate: 2}
+  bulk: {hosts: [h8], mbps: 3}
+  ping: {hosts: [h11]}
+events:
+  # a tenth of smoke's rate: 100 SYNs/s from one fake address
+  - {start: 30, end: 90, attack: syn, from: [h5], target: web, rate: 100, spoof: 10.0.0.250}
+  # 6 hosts x 150 packets/s x 512 bytes: about 4 Mbps together, a fifth of the bottleneck
+  - {start: 110, end: 170, attack: udp, from: [h1, h3, h5, h9, h10, h12], target: udpsvc, rate: 150}
+  # a slow spoofed flood: 2 hosts x 30 packets/s, each from a new fake source
+  - {start: 190, end: 240, attack: icmp, from: [h9, h12], target: web, rate: 30, spoof: random}
+  # a legitimate surge from 10 hosts, about 10x normal web traffic: it must not raise an alarm
+  - {start: 255, end: 295, flash_crowd: {hosts: [h1, h2, h3, h4, h6, h7, h8, h10, h11, h12], rate: 8}}

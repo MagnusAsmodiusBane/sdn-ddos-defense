@@ -1,0 +1,21 @@
+# Five minutes of overlaps: two attacks at once, an attack inside a flash crowd, and short bursts.
+name: mixed
+duration: 300       # seconds
+seed: 1
+syn_cookies: false  # on web, as in smoke and demo
+normal:             # runs for the whole scenario
+  http: {hosts: [h1, h2, h6, h7], rate: 2}   # requests per second, per host
+  udp:  {hosts: [h3, h4], rate: 2}
+  bulk: {hosts: [h8], mbps: 2}
+  ping: {hosts: [h11]}
+events:
+  # a UDP flood, then a SYN flood that starts while it is still going: 30 s of both (label syn+udp)
+  - {start: 30, end: 90, attack: udp, from: [h9, h10], target: udpsvc, rate: 1500}
+  - {start: 60, end: 120, attack: syn, from: [h5], target: web, rate: 800, spoof: 10.0.0.250}
+  # a flash crowd with a spoofed ICMP flood in its middle: an attack hiding in a legitimate surge
+  - {start: 150, end: 210, flash_crowd: {hosts: [h1, h2, h3, h4], rate: 10}}
+  - {start: 170, end: 190, attack: icmp, from: [h12], target: web, rate: 300, spoof: random}
+  # three 10-second UDP bursts 10 s apart: on and off faster than a detector may settle
+  - {start: 230, end: 240, attack: udp, from: [h9, h12], target: udpsvc, rate: 2000}
+  - {start: 250, end: 260, attack: udp, from: [h9, h12], target: udpsvc, rate: 2000}
+  - {start: 270, end: 280, attack: udp, from: [h9, h12], target: udpsvc, rate: 2000}

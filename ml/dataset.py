@@ -17,8 +17,9 @@ data/datasets/<run>.parquet, with these columns besides the stored ones:
     flash_crowd           True during a flash crowd: busy, but not an attack
 pandas.read_parquet("data/datasets") reads every run back as one table.
 
-For each run it also checks the polls (rows per switch, late polls) and prints
+For one run it also checks the polls (rows per switch, late polls) and prints
 the averages of a few features at one switch (s1, the core) in each stretch.
+For several runs it prints a line per run and the totals (--details for more).
 """
 import argparse
 import csv
@@ -93,8 +94,7 @@ def report(rows, stretches, switch):
     labels = rows.groupby("label").size()
     print("Labels: " + ", ".join(f"{label} {n}" for label, n in labels.items())
           + f" rows; {rows['flash_crowd'].sum()} during a flash crowd, "
-          + f"{rows['attack_share'].between(0, 1, inclusive='neither').sum()} "
-          + "straddling an attack's start or end")
+          + f"{straddling(rows)} straddling an attack's start or end")
 
     mine = rows[rows["dpid"] == switch]
     print(f"\nAverages at s{switch} in each stretch:")
@@ -106,32 +106,45 @@ def report(rows, stretches, switch):
         print(f"{s['start_s']:>5}-{s['end_s']:<5}  {what:<22}{len(inside):>5}{cells}")
 
 
-def export(run, db, out, switch):
-    print(f"\n== {run.name}")
+def load_run(run, db):
+    """The run's rows with their labels, its stretches and its scenario; or why it can't be exported."""
     for name in ("run.json", "labels.csv"):
         if not (run / name).exists():
-            print(f"Skipped: no {name} (was the run stopped early?)")
-            return False
+            return f"no {name} (was the run stopped early?)"
     meta = json.loads((run / "run.json").read_text())
     scenario = meta["scenario"]
-    print(f"Scenario {scenario['name']}, seed {scenario['seed']}, {scenario['duration']} s")
     stretches = read_stretches(run)
     rows = read_rows(db, stretches)
     if rows.empty:
-        print("Skipped: the database has no rows from this run. "
-              "Was the controller running, with this database?")
-        return False
+        return "the database has no rows from it (was the controller running, with this database?)"
     rows[INTEGERS] = rows[INTEGERS].round().astype("int64")
     add_labels(rows, stretches)
     rows.insert(0, "run", run.name)
     rows.insert(1, "scenario", scenario["name"])
     rows.insert(2, "seed", scenario["seed"])
     rows.insert(4, "t", rows["time"] - meta["start_time"])
-    path = out / f"{run.name}.parquet"
-    rows.to_parquet(path, index=False)
-    report(rows, stretches, switch)
-    print(f"\nWrote {shown(path)}: {len(rows)} rows, {len(rows.columns)} columns")
-    return True
+    return rows, stretches, scenario
+
+
+def late_polls(rows):
+    return int((rows["interval"] > 1.5 * rows["interval"].median()).sum())
+
+
+def straddling(rows):
+    return int(rows["attack_share"].between(0, 1, inclusive="neither").sum())
+
+
+def print_totals(tables, tried, out):
+    if not tables:
+        print(f"\nNone of the {tried} runs could be exported.")
+        return
+    rows = pd.concat(tables)
+    print(f"\n{len(tables)} of {tried} runs exported to {shown(out)}: {len(rows):,} rows")
+    labels = rows.groupby("label").size().sort_values(ascending=False)
+    print("Rows by label: " + ", ".join(f"{label} {n:,}" for label, n in labels.items())
+          + f"; {rows['flash_crowd'].sum():,} of all rows during a flash crowd")
+    scenarios = rows.groupby("scenario").size()
+    print("Rows by scenario: " + ", ".join(f"{name} {n:,}" for name, n in scenarios.items()))
 
 
 def main():
@@ -141,15 +154,37 @@ def main():
     parser.add_argument("--db", type=Path, default=REPO / "data" / "telemetry.sqlite")
     parser.add_argument("--out", type=Path, default=REPO / "data" / "datasets")
     parser.add_argument("--switch", type=int, default=1, help="the switch the table of averages is for")
+    parser.add_argument("--details", action="store_true", help="the full report for each run, not a line")
     args = parser.parse_args()
     if not args.db.exists():
         sys.exit(f"{args.db} doesn't exist")
     db = sqlite3.connect(args.db)  # only read, so the controller can keep writing to it
     args.out.mkdir(parents=True, exist_ok=True)
     runs = [run for run in args.runs if run.is_dir()]
-    done = sum(export(run, db, args.out, args.switch) for run in runs)
+    details = args.details or len(runs) == 1
+    if not details:
+        print(f"Exporting {len(runs)} runs to {shown(args.out)}:")
+        print(f"  {'run':<36}{'rows':>6}{'late polls':>12}{'attack':>8}{'flash crowd':>13}{'straddling':>12}")
+    tables = []
+    for run in runs:
+        found = load_run(run, db)
+        if isinstance(found, str):
+            print(f"\n== {run.name}\nSkipped: {found}" if details else f"  {run.name:<36}skipped: {found}")
+            continue
+        rows, stretches, scenario = found
+        path = args.out / f"{run.name}.parquet"
+        rows.to_parquet(path, index=False)
+        tables.append(rows)
+        if details:
+            print(f"\n== {run.name}\nScenario {scenario['name']}, seed {scenario['seed']}, "
+                  f"{scenario['duration']} s")
+            report(rows, stretches, args.switch)
+            print(f"\nWrote {shown(path)}: {len(rows)} rows, {len(rows.columns)} columns")
+        else:
+            print(f"  {run.name:<36}{len(rows):>6}{late_polls(rows):>12}{int(rows['attack'].sum()):>8}"
+                  f"{int(rows['flash_crowd'].sum()):>13}{straddling(rows):>12}")
     if len(runs) > 1:
-        print(f"\n{done} of {len(runs)} runs exported to {shown(args.out)}")
+        print_totals(tables, len(runs), args.out)
 
 
 if __name__ == "__main__":
