@@ -137,3 +137,19 @@ def test_online_notes_where_its_drift_detectors_fire(obvious):
     detector.fit(train).predict(flipped)
     assert detector.drifts and all(0 < p < len(test) for p in detector.drifts)
     assert detector.drifts == sorted(detector.drifts)
+
+
+def test_online_keeps_the_scores_its_cutoff_comes_from():
+    rng = np.random.default_rng(2)
+    n = 800
+    train = pd.DataFrame({c: rng.normal(1.0, 0.05, n) for c in FEATURES}, index=1000 + np.arange(n))
+    train["time"] = 2.0 * np.arange(n)
+    train["attack_share"] = np.where((np.arange(n) >= 600) & (np.arange(n) < 620), 1.0, 0.0)
+    train.loc[train["attack_share"] == 1, "pkts_per_s"] = 50.0
+    train["flash_crowd"] = False
+    detector = Online(seed=1).fit(train.sample(frac=1, random_state=0))  # it puts them in time order itself
+    scored = detector.normal_scores
+    assert len(scored) == (train["attack_share"] == 0).sum() - 500  # every normal window after the first 500
+    assert (train.loc[scored.index, "attack_share"] == 0).all()
+    assert scored.index.is_monotonic_increasing  # scored in time order
+    assert detector.cutoff == np.quantile(scored, 0.99)

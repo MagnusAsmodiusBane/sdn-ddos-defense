@@ -17,8 +17,10 @@ and outlasts, is one new attack. Recall counts each window by its own traffic.
 Writes to data/results/<dataset>/: e2_tables.txt (everything printed), e2_folds.csv (each
 fold's scores, and the anomaly score's cutoff), e2_attacks.csv (each attack's recall and
 delay, for every detector and fold), e2_drifts.csv (each time the online forest's ADWIN
-detectors found drift) and e2_alarms.parquet (every detector's verdict on every window, with
-the anomaly score). experiments/e2_plot.py draws them.
+detectors found drift), e2_alarms.parquet (every detector's verdict on every window, with
+the anomaly score) and e2_normal_scores.parquet (the scores of the normal training windows
+each fold's cutoff comes from). experiments/e2_plot.py draws them; experiments/e2_cutoffs.py
+tries other cutoffs.
 """
 import argparse
 import sys
@@ -137,7 +139,7 @@ def run(dataset, switch, out):
           f"{dropped:,} of the {len(rows):,} windows.")
     print(f"Leaving out one of {len(seeds)} seeds at a time:", flush=True)
 
-    folds, per_attack, verdicts, drifts = [], [], [], []
+    folds, per_attack, verdicts, drifts, normal_scores = [], [], [], [], []
     for held_out in seeds:
         train = training_windows(rows[rows["seed"] != held_out], stretches)
         test = rows[rows["seed"] == held_out]
@@ -161,6 +163,10 @@ def run(dataset, switch, out):
                                           "anomaly score": getattr(detector, "scores", np.nan)}))
             drifts += [{"held_out_seed": held_out, "detector": detector.name, "run": test["run"].iloc[p],
                         "t": test["t"].iloc[p]} for p in getattr(detector, "drifts", [])]
+            if getattr(detector, "anomaly_score", False):
+                scored = train.loc[detector.normal_scores.index]
+                normal_scores.append(pd.DataFrame({"held_out_seed": held_out, "run": scored["run"], "t": scored["t"],
+                                                   "kind": scored["kind"], "score": detector.normal_scores}))
         print(f"  seed {held_out}: " + ", ".join(timings), flush=True)
 
     folds, per_attack = pd.DataFrame(folds), pd.DataFrame(per_attack)
@@ -176,7 +182,9 @@ def run(dataset, switch, out):
     per_attack.to_csv(out / "e2_attacks.csv", index=False)
     drifts.to_csv(out / "e2_drifts.csv", index=False)
     pd.concat(verdicts).to_parquet(out / "e2_alarms.parquet", index=False)
-    print(f"\nWrote e2_tables.txt, e2_folds.csv, e2_attacks.csv, e2_drifts.csv and e2_alarms.parquet to {out}")
+    pd.concat(normal_scores).to_parquet(out / "e2_normal_scores.parquet", index=False)
+    print(f"\nWrote e2_tables.txt, e2_folds.csv, e2_attacks.csv, e2_drifts.csv, e2_alarms.parquet and "
+          f"e2_normal_scores.parquet to {out}")
 
 
 if __name__ == "__main__":

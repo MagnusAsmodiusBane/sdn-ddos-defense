@@ -20,6 +20,7 @@ from collections import deque
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 from river import anomaly, drift
 from river import forest as river_forest
 from sklearn.ensemble import RandomForestClassifier
@@ -120,22 +121,27 @@ class Online:
             self.normal.learn_one(self.scaled(x))  # it models normal traffic only
 
     def fit(self, train):
+        """Learns the training windows in time order. Keeps the anomaly scores the cutoff comes
+        from in self.normal_scores, by row of train."""
         rows = train.sort_values("time")
         inputs = model_inputs(rows)
         self.low = inputs.min().to_dict()
         self.span = {c: (inputs[c].max() - self.low[c]) or 1.0 for c in FEATURES}
-        calm_scores, calm_seen = [], 0
-        for x, share in zip(inputs.to_dict("records"), rows["attack_share"]):
+        scores, scored_rows, normal_seen = [], [], 0
+        for row, x, share in zip(rows.index, inputs.to_dict("records"), rows["attack_share"]):
             if share == 0:
-                # Score each calm window before learning it, as a new window would be scored.
-                # Skip the first ones: until it has seen two windows' worth, the score means little.
-                if calm_seen >= 2 * self.normal.window_size:
-                    calm_scores.append(self.normal.score_one(self.scaled(x)))
-                calm_seen += 1
+                # Score each normal window (calm, flash crowd or just after an attack) before learning
+                # it, as a new window would be scored. Skip the first ones: until it has seen two
+                # windows' worth, the score means little.
+                if normal_seen >= 2 * self.normal.window_size:
+                    scores.append(self.normal.score_one(self.scaled(x)))
+                    scored_rows.append(row)
+                normal_seen += 1
             if share in (0, 1):
                 self.learn(x, bool(share == 1))
-        # An anomaly score above what 99% of calm windows got counts as an attack
-        self.cutoff = np.quantile(calm_scores, 0.99) if calm_scores else 1.0
+        self.normal_scores = pd.Series(scores, index=scored_rows, dtype=float)
+        # An anomaly score above what 99% of those normal windows got counts as an attack
+        self.cutoff = np.quantile(scores, 0.99) if scores else 1.0
         return self
 
     def predict(self, test):
