@@ -41,6 +41,11 @@ def model_inputs(rows):
     return x
 
 
+def window_inputs(row):
+    """model_inputs for one window, a dict such as a feature row the controller makes."""
+    return model_inputs(pd.DataFrame([row])).to_dict("records")[0]
+
+
 def clearly_labelled(rows):
     """Windows wholly inside an attack or wholly outside one; the ones that straddle are ambiguous."""
     return rows[(rows["attack_share"] == 0) | (rows["attack_share"] == 1)]
@@ -178,13 +183,20 @@ class Online:
             drifts = self.forest.n_drifts_detected()
             self.drifts += [position] * (drifts - drifts_seen)
             drifts_seen = drifts
-            score = self.normal.score_one(self.scaled(x)) if self.anomaly_score else np.nan
-            attack = self.forest.predict_proba_one(x).get(True, 0.0) >= 0.5 or score > self.cutoff
+            attack, _, score = self.flag_one(x)
             flags.append(attack)
             self.scores.append(score)
             if share in (0, 1) and rng.random() < self.label_share:
                 pending.append((now + self.label_delay, x, bool(share == 1)))
         return np.array(flags)
+
+    def flag_one(self, x):
+        """Judges one window (a dict of model inputs) and learns nothing from it: whether it looks
+        like an attack, the forest's probability that it is one, and its anomaly score (NaN
+        without the anomaly score). The forest's say-so or a score above the cutoff flags it."""
+        proba = self.forest.predict_proba_one(x).get(True, 0.0)
+        score = self.normal.score_one(self.scaled(x)) if self.anomaly_score else np.nan
+        return bool(proba >= 0.5 or score > self.cutoff), proba, score
 
 
 def make_detectors(seed=0):

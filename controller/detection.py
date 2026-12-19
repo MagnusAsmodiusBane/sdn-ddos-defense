@@ -1,0 +1,45 @@
+"""Phase 5: live detection.
+
+With --model, the controller judges each poll of one switch (s1, the core, by
+default) with a detector that ml/train.py saved, the way the experiments judged
+recorded windows: a window is flagged when the forest says attack or its anomaly
+score is above the cutoff, and an alarm needs two flagged windows in a row, so
+one odd window can't set it off. It learns nothing while it runs, since nobody
+supplies labels live.
+
+Each verdict goes to SQLite beside its feature row, and an alarm starting or
+ending goes to the log. os-ken stays out of this file too, so tests can feed it
+feature rows.
+"""
+import logging
+
+from controller.store import DETECTION_COLUMNS
+from ml.detectors import window_inputs
+from ml.train import load_model
+
+
+class LiveDetector:
+    def __init__(self, path, switch=1, log=None):
+        self.detector, self.about = load_model(path)
+        self.switch = switch
+        self.log = log or logging.getLogger("Detection")
+        self.flagged = False      # whether the switch's previous window was flagged
+        self.alarm_since = None   # when the alarm going on started, or None
+
+    def judge(self, row):
+        """A verdict on a feature row from telemetry.py, as a dict with DETECTION_COLUMNS, or
+        None if the row is from another switch."""
+        if row["dpid"] != self.switch:
+            return None
+        flag, proba, score = self.detector.flag_one(window_inputs(row))
+        alarm, self.flagged = flag and self.flagged, flag
+        if alarm and self.alarm_since is None:
+            self.alarm_since = row["time"]
+            self.log.warning("ALARM at s%d: attack suspected (forest %.2f, anomaly score %.2f, cutoff %.2f)",
+                             self.switch, proba, score, self.detector.cutoff)
+        elif not alarm and self.alarm_since is not None:
+            self.log.warning("alarm at s%d over after %.0f s", self.switch, row["time"] - self.alarm_since)
+            self.alarm_since = None
+        verdict = {"time": row["time"], "dpid": row["dpid"], "flag": flag, "forest_proba": proba,
+                   "score": score, "alarm": alarm}
+        return {c: verdict[c] for c in DETECTION_COLUMNS}

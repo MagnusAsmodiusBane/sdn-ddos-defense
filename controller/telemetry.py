@@ -3,7 +3,8 @@
 Every few seconds (--poll, 2 by default) the controller asks each switch for
 its flow statistics and port statistics. When both replies are in, the
 features of the time since the previous poll go to SQLite (store.py), one row
-per switch. Every 10 s a summary line shows that telemetry is running.
+per switch. Every 10 s a summary line shows that telemetry is running. With a
+detector (--model), each row of one switch is also judged live (detection.py).
 
 This app doesn't listen for packet-ins: each switch's table-miss rule already
 counts them. An app that listens is handed every packet-in, and when it is busy
@@ -56,6 +57,14 @@ class Telemetry(app_manager.OSKenApp):
         self.previous = {}    # dpid -> the last complete snapshot
         self.latest = {}      # dpid -> the last feature row, for the summary line
         self.cpu = 0.0        # the controller's CPU use, as a share of one core
+        self.detector = None
+        if path := os.environ.get("DETECTOR_MODEL"):
+            from controller.detection import LiveDetector  # loads pandas, river and scikit-learn
+            self.detector = LiveDetector(path, int(os.environ.get("DETECT_SWITCH", "1")))
+            about = self.detector.about
+            self.logger.info("judging s%d live with %s (trained on %s windows from %d runs of dataset %s, %s)",
+                             self.detector.switch, path, f"{about['windows']:,}", about["runs"], about["dataset"],
+                             about["trained"])
         hub.spawn(self.poll_loop)
 
     @set_ev_cls(ofp_event.EventOFPStateChange, [MAIN_DISPATCHER, DEAD_DISPATCHER])
@@ -143,6 +152,8 @@ class Telemetry(app_manager.OSKenApp):
         ports = [{"time": snapshot["time"], "dpid": snapshot["dpid"], "port": port, **rates}
                  for port, rates in features.port_rates(prev, snapshot).items()]
         self.store.add(row, ports)
+        if self.detector and (verdict := self.detector.judge(row)):
+            self.store.add_detection(verdict)
         with self.lock:
             self.latest[snapshot["dpid"]] = row
 
@@ -155,5 +166,8 @@ class Telemetry(app_manager.OSKenApp):
         new = sum(r["new_flows_per_s"] for r in rows.values())
         packet_ins = sum(r["packet_ins_per_s"] for r in rows.values())
         rates = ", ".join(f"s{dpid} {r['pkts_per_s']:.0f}" for dpid, r in sorted(rows.items()))
-        self.logger.info("%d rules (%.1f new/s), %.0f packet-ins/s, CPU %.0f%% | packets/s: %s",
-                         rules, new, packet_ins, 100 * self.cpu, rates)
+        alarm = ""
+        if self.detector and self.detector.alarm_since is not None:
+            alarm = f" | ALARM at s{self.detector.switch} for {time.time() - self.detector.alarm_since:.0f} s"
+        self.logger.info("%d rules (%.1f new/s), %.0f packet-ins/s, CPU %.0f%% | packets/s: %s%s",
+                         rules, new, packet_ins, 100 * self.cpu, rates, alarm)
