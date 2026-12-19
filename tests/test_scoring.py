@@ -1,0 +1,98 @@
+"""Tests for ml/scoring.py (how detectors are scored) and a quick check of each detector in ml/detectors.py."""
+import numpy as np
+import pandas as pd
+import pytest
+
+from ml import scoring
+from ml.detectors import FEATURES, make_detectors
+
+
+def windows(ends, run="r", share=0.0, crowd=False):
+    """Windows of 2 s ending at the given seconds of a run."""
+    return pd.DataFrame({"run": run, "t": [float(t) for t in ends], "interval": 2.0,
+                         "attack_share": share, "flash_crowd": crowd})
+
+
+def test_an_alarm_needs_two_attack_windows_in_a_row_in_one_run():
+    rows = pd.concat([windows(range(2, 14, 2), "a"), windows([2, 4], "b")], ignore_index=True)
+    flags = [True, True, False, True, True, True, True, True]
+    assert scoring.alarms(flags, rows).tolist() == [False, True, False, False, True, True, False, True]
+
+
+def test_back_to_back_attack_stretches_count_as_one_attack(tmp_path):
+    labels = tmp_path / "labels.csv"
+    labels.write_text("start_s,end_s,start_time,end_time,label,tag\n"
+                      "0,30,0,30,normal,\n30,60,30,60,udp,\n60,90,60,90,syn+udp,\n90,120,90,120,syn,\n"
+                      "120,150,120,150,normal,flash_crowd\n150,160,150,160,icmp,flash_crowd\n"
+                      "160,170,160,170,normal,\n")
+    assert scoring.attack_periods(labels) == [(30.0, 120.0), (150.0, 160.0)]
+
+
+def test_kinds_of_window():
+    rows = pd.concat([windows([10]), windows([21], share=0.5), windows([30], share=1.0),
+                      windows([41], share=0.5), windows([44, 52]), windows([60], crowd=True)],
+                     ignore_index=True)
+    kinds = scoring.window_kinds(rows, {"r": [(20.0, 40.0)]})
+    # 44: its window (42-44) starts within 10 s of the attack's end; 52's (50-52) doesn't
+    assert kinds.tolist() == ["calm", "straddle", "attack", "straddle", "aftermath", "calm", "crowd"]
+
+
+def test_detection_delay_runs_from_the_attack_start_to_the_first_alarm():
+    rows = pd.concat([windows(range(2, 62, 2), "a"), windows(range(2, 62, 2), "b")], ignore_index=True)
+    alarm = ((rows["run"] == "a") & rows["t"].isin([24.0, 26.0])).to_numpy()
+    delays = scoring.detection_delays(alarm, rows, {"a": [(20.0, 40.0)], "b": [(20.0, 40.0)]})
+    assert delays == [4.0, None]  # b's attack raised no alarm: missed
+
+
+def test_scores():
+    rows = pd.concat([windows([2, 4, 6, 8]), windows([10, 12], share=1.0), windows([14, 16], crowd=True)],
+                     ignore_index=True)
+    rows["kind"] = scoring.window_kinds(rows, {"r": [(8.0, 12.0)]})
+    assert rows["kind"].tolist() == ["calm", "calm", "calm", "calm", "attack", "attack", "aftermath", "aftermath"]
+    alarm = np.array([False, False, False, True, True, False, True, False])
+    scores = scoring.score(alarm, rows, {"r": [(8.0, 12.0)]})
+    assert scores["recall"] == 0.5
+    assert scores["precision"] == 0.5      # one hit, one false alarm in a calm window
+    assert scores["calm alarms"] == 0.25
+    assert scores["aftermath alarms"] == 0.5
+    assert scores["delay s"] == 2.0 and scores["missed"] == 0
+
+
+def test_no_alarms_scores_zero_f1_not_an_error():
+    rows = windows([2, 4], share=1.0)
+    rows["kind"] = "attack"
+    scores = scoring.score(np.array([False, False]), rows, {"r": [(0.0, 4.0)]})
+    assert scores["f1"] == 0 and np.isnan(scores["precision"]) and scores["missed"] == 1
+
+
+@pytest.fixture(scope="module")
+def obvious():
+    """Calm windows, then floods that change packets/s and the entropies a lot, twice over."""
+    rng = np.random.default_rng(1)
+
+    def make(n, start_time, attack):
+        rows = pd.DataFrame({c: rng.normal(1.0, 0.05, n) for c in FEATURES})
+        rows["pkts_per_s"] = rng.normal(5000 if attack else 400, 50, n)
+        rows["src_entropy"] = rng.normal(1.9, 0.05, n)
+        rows["dst_entropy"] = rng.normal(0.2 if attack else 1.5, 0.05, n)
+        rows["busiest_port"] = 1
+        rows["time"] = start_time + 2.0 * np.arange(n)
+        rows["attack_share"] = 1.0 if attack else 0.0
+        rows["flash_crowd"] = False
+        return rows
+
+    def part(start):
+        return pd.concat([make(200, start, False), make(100, start + 400, True), make(100, start + 600, False)],
+                         ignore_index=True)
+
+    return part(0.0), part(10_000.0)
+
+
+@pytest.mark.parametrize("detector", make_detectors(seed=1), ids=lambda d: d.name)
+def test_each_detector_flags_an_obvious_flood(obvious, detector):
+    train, test = obvious
+    flags = detector.fit(train).predict(test)
+    attack = (test["attack_share"] == 1).to_numpy()
+    assert flags.dtype == bool and len(flags) == len(test)
+    assert flags[attack].mean() > 0.9
+    assert flags[~attack].mean() < 0.1

@@ -7,6 +7,8 @@ dependencies = [
     "os-ken==5.0.0",
     "pandas>=3.1.2",
     "pyarrow>=26.0.1",
+    "river>=0.27.0",
+    "scikit-learn>=1.10.0",
 ]
 
 [dependency-groups]
