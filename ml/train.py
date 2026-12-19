@@ -27,6 +27,15 @@ def train(rows, seed=0):
     return Online(seed=seed, label_share=0.0, anomaly_score=True).fit(rows)
 
 
+def note(rows, dataset, switch):
+    """What a model was trained on. quietest_pkts_per_s: the fewest packets/s in any training
+    window. Every one came from a network with its clients running, so the controller doesn't
+    judge a quieter window, such as an idle network before a run starts or after it ends."""
+    return {"dataset": dataset, "switch": switch, "runs": int(rows["run"].nunique()), "windows": len(rows),
+            "seeds": sorted(int(s) for s in rows["seed"].unique()),
+            "quietest_pkts_per_s": float(rows["pkts_per_s"].min()), "trained": time.strftime("%Y-%m-%d %H:%M")}
+
+
 def save_model(detector, path, about):
     """Write the detector and a note of what it was trained on (a dict) to a file."""
     path = Path(path)
@@ -56,8 +65,7 @@ def main():
     rows, periods = load_windows(args.dataset, args.switch)
     began = time.time()
     detector = train(rows)
-    about = {"dataset": args.dataset.name, "switch": args.switch, "runs": len(periods), "windows": len(rows),
-             "seeds": sorted(int(s) for s in rows["seed"].unique()), "trained": time.strftime("%Y-%m-%d %H:%M")}
+    about = note(rows, args.dataset.name, args.switch)
     save_model(detector, out, about)
 
     kinds = rows["kind"].value_counts()
@@ -67,6 +75,8 @@ def main():
     print("Windows by kind: " + ", ".join(f"{kind} {n:,}" for kind, n in kinds.items()))
     print(f"Anomaly cutoff: {detector.cutoff:.3f}, above 99% of the normal training windows, "
           "leaving out the 10 s after each attack.")
+    print(f"The quietest training window carried {about['quietest_pkts_per_s']:.0f} packets/s: the controller "
+          "won't judge a quieter one.")
     shown = out.relative_to(REPO) if out.is_absolute() and out.is_relative_to(REPO) else out
     print(f"Wrote {shown} ({out.stat().st_size / 1e6:.1f} MB). Start the controller with it:")
     print(f"    uv run python run_controller.py --model {shown}")

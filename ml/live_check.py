@@ -64,7 +64,7 @@ def false_alarm_spans(windows, alarm):
     return spans
 
 
-def check_run(run, db, detector):
+def check_run(run, db, detector, quietest):
     found = load_run(run, db)
     if isinstance(found, str):
         print(f"Skipped: {found}")
@@ -75,11 +75,13 @@ def check_run(run, db, detector):
         print("Skipped: the controller left no verdicts on this run. Was it started with --model?")
         return
     switch = int(windows["dpid"].iloc[0])
-    unjudged = int((rows["dpid"] == switch).sum()) - len(windows)
+    mine = rows[rows["dpid"] == switch]
+    unjudged, quiet = len(mine) - len(windows), int((mine["pkts_per_s"] < quietest).sum())
     run_attacks = attacks(run / "labels.csv")
     windows["kind"] = window_kinds(windows, {run.name: [(a["start"], a["end"]) for a in run_attacks]})
     print(f"Scenario {scenario['name']}, seed {scenario['seed']}, {scenario['duration']} s. The controller judged "
-          f"{len(windows)} windows at s{switch}" + (f"; {unjudged} more had no verdict." if unjudged else "."))
+          f"{len(windows)} windows at s{switch}" + (f"; {unjudged} more had no verdict, {quiet} of them quieter than "
+                                                    "any training window." if unjudged else "."))
 
     again = replay(detector, windows)
     same = int((again["flag"] == windows["flag"]).sum())
@@ -125,11 +127,13 @@ def main():
             sys.exit(f"No {what} at {path}")
     detector, about = load_model(args.model)
     print(f"Model {args.model.name}: online + anomaly, trained on {about['windows']:,} windows at s{about['switch']} "
-          f"from {about['runs']} runs of dataset {about['dataset']}; anomaly cutoff {detector.cutoff:.3f}.")
+          f"from {about['runs']} runs of dataset {about['dataset']}; anomaly cutoff {detector.cutoff:.3f}"
+          + (f"; it judges windows of {about['quietest_pkts_per_s']:.0f} packets/s or more."
+             if "quietest_pkts_per_s" in about else "."))
     db = sqlite3.connect(args.db)  # only read, so the controller can keep writing to it
     for run in (r for r in args.runs if r.is_dir()):
         print(f"\n== {run.name}")
-        check_run(run, db, detector)
+        check_run(run, db, detector, about.get("quietest_pkts_per_s", 0.0))
 
 
 if __name__ == "__main__":

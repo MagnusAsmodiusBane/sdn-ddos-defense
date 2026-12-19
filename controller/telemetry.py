@@ -62,9 +62,14 @@ class Telemetry(app_manager.OSKenApp):
             from controller.detection import LiveDetector  # loads pandas, river and scikit-learn
             self.detector = LiveDetector(path, int(os.environ.get("DETECT_SWITCH", "1")))
             about = self.detector.about
-            self.logger.info("judging s%d live with %s (trained on %s windows from %d runs of dataset %s, %s)",
-                             self.detector.switch, path, f"{about['windows']:,}", about["runs"], about["dataset"],
-                             about["trained"])
+            self.logger.info("judging s%d live with %s (trained on %s windows from %d runs of dataset %s, %s); "
+                             "windows under %.0f packets/s go unjudged", self.detector.switch, path,
+                             f"{about['windows']:,}", about["runs"], about["dataset"], about["trained"],
+                             self.detector.quietest)
+            if "quietest_pkts_per_s" not in about:
+                self.logger.warning("%s doesn't say how quiet its training windows got, so idle windows get judged "
+                                    "too. Train it again: uv run python ml/train.py data/datasets/%s",
+                                    path, about["dataset"])
         hub.spawn(self.poll_loop)
 
     @set_ev_cls(ofp_event.EventOFPStateChange, [MAIN_DISPATCHER, DEAD_DISPATCHER])
@@ -80,6 +85,9 @@ class Telemetry(app_manager.OSKenApp):
             # A switch that (re)connects starts its counters from zero.
             for table in (self.pending, self.previous, self.latest):
                 table.pop(dp.id, None)
+        if self.detector and dp.id == self.detector.switch:
+            what = "connected" if ev.state == MAIN_DISPATCHER else "disconnected"
+            self.detector.start_afresh(f"s{dp.id} {what}", time.time())
 
     def poll_loop(self):
         wall, cpu = time.time(), time.process_time()

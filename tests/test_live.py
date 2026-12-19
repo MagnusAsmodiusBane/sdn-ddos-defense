@@ -15,7 +15,7 @@ from controller.detection import LiveDetector
 from controller.store import DETECTION_COLUMNS, Store
 from ml.detectors import model_inputs, window_inputs
 from ml.live_check import false_alarm_spans, replay, with_verdicts
-from ml.train import load_model, save_model, train
+from ml.train import load_model, note, save_model, train
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -25,8 +25,7 @@ def model(obvious, tmp_path_factory):
     """online + anomaly trained on the obvious windows and saved: (path, detector)."""
     detector = train(obvious[0], seed=1)
     path = tmp_path_factory.mktemp("models") / "obvious.pkl"
-    save_model(detector, path, {"dataset": "obvious", "switch": 1, "runs": 1, "windows": len(obvious[0]),
-                                "seeds": [1], "trained": "today"})
+    save_model(detector, path, note(obvious[0].assign(run="r1", seed=1), "obvious", 1))
     return path, detector
 
 
@@ -66,13 +65,47 @@ def test_one_window_s_inputs_are_its_row_of_model_inputs(obvious):
     assert window_inputs(test.iloc[250].to_dict()) == model_inputs(test).to_dict("records")[250]
 
 
-def test_a_saved_model_comes_back_the_same(model, calm_and_flood):
+def test_a_saved_model_comes_back_the_same(model, calm_and_flood, obvious):
     path, detector = model
     again, about = load_model(path)
-    assert about["dataset"] == "obvious" and about["windows"] == 400
+    assert about["dataset"] == "obvious" and about["windows"] == 400 and about["runs"] == 1
+    assert about["quietest_pkts_per_s"] == obvious[0]["pkts_per_s"].min()
     assert again.cutoff == detector.cutoff
     for row in calm_and_flood:
         assert again.flag_one(window_inputs(row)) == detector.flag_one(window_inputs(row))
+
+
+def test_the_controller_skips_windows_quieter_than_any_it_learned_from(model, calm_and_flood, caplog):
+    calm, flood = calm_and_flood
+    live = LiveDetector(model[0], switch=1)
+    assert 0 < live.quietest <= calm["pkts_per_s"]
+    idle = {**calm, "pkts_per_s": 0.0}  # a network with no clients running yet, or any more
+    with caplog.at_level(logging.WARNING, logger="Detection"):
+        verdicts = [live.judge({**row, "time": 100.0 + 2 * i}) for i, row in enumerate([flood, flood, idle, flood])]
+    assert verdicts[1]["alarm"] and verdicts[2] is None
+    assert verdicts[3]["flag"] and not verdicts[3]["alarm"]  # the quiet window ended the alarm and broke the pair
+    assert [r.getMessage() for r in caplog.records][1] == "alarm at s1 over after 2 s: too little traffic to judge"
+
+
+def test_the_controller_starts_afresh_when_its_switch_comes_and_goes(model, calm_and_flood, caplog):
+    _, flood = calm_and_flood
+    live = LiveDetector(model[0], switch=1)
+    with caplog.at_level(logging.WARNING, logger="Detection"):
+        assert live.judge({**flood, "time": 10.0})["flag"] and live.judge({**flood, "time": 12.0})["alarm"]
+        live.start_afresh("s1 disconnected", 15.0)
+        live.start_afresh("s1 connected", 40.0)  # no alarm going on: nothing to say
+        verdict = live.judge({**flood, "time": 44.0})
+    assert verdict["flag"] and not verdict["alarm"]  # the last run's window doesn't count as the one before
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages[1:] == ["alarm at s1 over after 3 s: s1 disconnected"]
+
+
+def test_a_model_saved_without_its_quietest_window_judges_every_window(model, calm_and_flood, tmp_path):
+    detector, about = load_model(model[0])
+    path = tmp_path / "older.pkl"
+    save_model(detector, path, {k: v for k, v in about.items() if k != "quietest_pkts_per_s"})
+    live = LiveDetector(path, switch=1)
+    assert live.quietest == 0.0 and live.judge({**calm_and_flood[0], "pkts_per_s": 1.0, "time": 1.0}) is not None
 
 
 def test_the_controller_alarms_on_the_second_flagged_window_in_a_row(model, calm_and_flood, caplog):
