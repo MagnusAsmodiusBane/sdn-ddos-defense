@@ -139,6 +139,15 @@ def test_online_notes_where_its_drift_detectors_fire(obvious):
     assert detector.drifts == sorted(detector.drifts)
 
 
+def test_online_without_drift_detection_never_replaces_a_tree(obvious):
+    train, test = obvious
+    flipped = test.assign(attack_share=1.0 - test["attack_share"])  # the labels that set off drift detection above
+    detector = Online(seed=1, label_delay=0.0, label_share=1.0, anomaly_score=False, drift_detection=False)
+    detector.fit(train).predict(flipped)
+    assert detector.name == "online, drift detection off"
+    assert not detector.drifts and detector.forest.n_drifts_detected() == 0
+
+
 def test_online_keeps_the_scores_its_cutoff_comes_from():
     rng = np.random.default_rng(2)
     n = 800

@@ -1,5 +1,5 @@
 """Tests for the experiments' shared helpers (ml/report.py), E2's split into known and new attacks,
-the helpers of its plot and its cutoff sweep, and E6's label settings."""
+the helpers of its plot and its cutoff sweep, and E6's label settings, detectors, tables and check."""
 import numpy as np
 import pandas as pd
 import pytest
@@ -7,7 +7,9 @@ import pytest
 from experiments.e2_cutoffs import rates, replay, seed_windows
 from experiments.e2_drift import is_new, known_and_new, training_windows
 from experiments.e2_plot import crowd_spans, score_summary
-from experiments.e6_labels import DELAYS, E2_SETTING, SETTINGS, SHARES, grid, setting_rows
+from experiments.e6_labels import (DELAYS, DRIFT_OFF, E2_SETTING, ONLINE, SETTINGS, SHARES, VARIANTS, by_seed,
+                                   check_against_e2, grid, setting_name, setting_rows)
+from ml.detectors import Online
 from ml.report import cell, printed_to
 
 
@@ -112,3 +114,37 @@ def test_e6_grid_has_a_row_per_share_and_a_column_per_delay():
     assert table.loc[0.2, 60] == 0.2 + 60 / 1000 and none == 0.5
     assert setting_rows(folds, "online", 0.05, 10)["recall new"].tolist() == [0.05 + 10 / 1000]
     assert setting_rows(folds, "online", 0.0, None)["recall new"].tolist() == [0.5]
+
+
+def test_e6_names_each_online_detector_as_it_names_itself():
+    assert list(VARIANTS) == [*ONLINE, DRIFT_OFF]
+    for name, settings in VARIANTS.items():
+        assert Online(**settings).name == name
+
+
+def test_e6_by_seed_has_a_row_per_setting_and_a_column_per_seed():
+    folds = pd.DataFrame([{"detector": name, "held_out_seed": seed, "label share": share,
+                           "label delay": np.nan if delay is None else delay,
+                           "recall new": seed / 10 + share + (delay or 0) / 1000 + (name == "online + anomaly")}
+                          for name in ONLINE for seed in (1, 2) for share, delay in SETTINGS])
+    table = by_seed(folds, "online", "recall new")
+    assert table.index.tolist() == [setting_name(share, delay) for share, delay in SETTINGS]
+    assert table.columns.tolist() == ["seed 1", "seed 2"]
+    assert table.loc["100%, 10 s late", "seed 2"] == 0.2 + 1.0 + 0.01
+    assert table.loc["5%, 60 s late", "seed 1"] == 0.1 + 0.05 + 0.06
+    assert table.loc["none", "seed 1"] == 0.1
+
+
+def test_e6_checks_both_of_e2_s_online_detectors_against_e2(tmp_path, capsys):
+    columns = ("recall new", "recall known", "crowd alarms", "aftermath alarms")
+    e2 = pd.DataFrame([{"detector": name, "held_out_seed": seed, **{c: seed / 10 for c in columns}}
+                       for name in ("forest", *ONLINE) for seed in (1, 2)])
+    e2.to_csv(tmp_path / "e2_folds.csv", index=False)
+    share, delay = E2_SETTING
+    folds = pd.DataFrame([{"detector": name, "held_out_seed": seed, "label share": share, "label delay": delay,
+                           **{c: seed / 10 for c in columns}} for name in VARIANTS for seed in (2, 1)])
+    check_against_e2(folds, tmp_path)  # the drift-off detector, which E2 never ran, is left out
+    assert "score exactly as in E2" in capsys.readouterr().out
+    folds.loc[(folds["detector"] == "online + anomaly") & (folds["held_out_seed"] == 2), "crowd alarms"] += 0.01
+    check_against_e2(folds, tmp_path)
+    assert "don't score as in e2_folds.csv" in capsys.readouterr().out

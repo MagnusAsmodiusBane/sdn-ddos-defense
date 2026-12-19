@@ -11,10 +11,15 @@ online detectors learn nothing while testing, which shows what the labels add. E
 test rather than E1's because labels only matter for what a detector hasn't learned yet. The
 batch forest, which never learns while testing, is scored once for reference.
 
+One more detector shows how the online forest learns from those labels: the same forest with
+its ADWIN drift detectors turned off, so no tree is ever replaced and the trees can only keep
+growing. Each fold's count of drift detections while testing is kept too, and each held-out
+seed's catch is shown on its own.
+
 Writes to data/results/<dataset>/: e6_tables.txt (everything printed), e6_folds.csv (each
-fold's scores, for every detector and setting), e6_attacks.csv (each attack's recall and
-delay) and e6_labels.png (new-attack windows caught and flash-crowd windows flagged, for every
-setting).
+fold's scores and drift detections, for every detector and setting), e6_attacks.csv (each
+attack's recall and delay) and e6_labels.png (new-attack windows caught and flash-crowd windows
+flagged, for every setting).
 """
 import argparse
 import sys
@@ -39,7 +44,9 @@ SHARES = [1.0, 0.2, 0.05]  # the share of the test seed's windows that get a lab
 DELAYS = [10, 30, 60]      # how many seconds after its window each label arrives
 SETTINGS = [(share, delay) for share in SHARES for delay in DELAYS] + [(0.0, None)]  # the last: no labels
 E2_SETTING = (0.2, 30)
-ONLINE = {"online": False, "online + anomaly": True}  # name: with the anomaly score?
+ONLINE = {"online": {"anomaly_score": False}, "online + anomaly": {"anomaly_score": True}}  # E2's, as Online(**...)
+DRIFT_OFF = "online, drift detection off"
+VARIANTS = {**ONLINE, DRIFT_OFF: {"anomaly_score": False, "drift_detection": False}}  # every online detector E6 runs
 
 
 def setting_name(share, delay):
@@ -63,6 +70,14 @@ def grid(folds, name, column):
     return table, mine.loc[mine["label share"] == 0, column].mean()
 
 
+def by_seed(folds, name, column):
+    """One online detector's column for each label setting (rows) and held-out seed (columns)."""
+    table = pd.DataFrame({setting_name(share, delay): setting_rows(folds, name, share, delay)
+                          .set_index("held_out_seed")[column] for share, delay in SETTINGS}).T
+    table.columns = [f"seed {seed}" for seed in table.columns]
+    return table
+
+
 def row_cells(f):
     return (f"{cell(f['recall new'], 2):>13}{cell(f['missed new'], 1):>14}{cell(f['delay new'], 1):>13}"
             f"{cell(f['recall known'], 2):>14}{cell(f['crowd alarms'], 1, True):>15}"
@@ -75,8 +90,8 @@ def print_tables(folds, n_folds):
               f"{'flash crowd %':>15}{'after attack %':>16}")
     print(f"\nE2's test with other labels (mean ± standard deviation over {n_folds} folds). New attacks: UDP, "
           "and the stealth scenario's low-rate attacks.")
-    for name in ONLINE:
-        print(f"\n{name}:")
+    for name in VARIANTS:
+        print(f"\n{name}{' (the online forest, but no tree is ever replaced)' if name == DRIFT_OFF else ''}:")
         print(header)
         for share, delay in SETTINGS:
             print(f"{setting_name(share, delay):<22}" + row_cells(setting_rows(folds, name, share, delay)))
@@ -84,14 +99,26 @@ def print_tables(folds, n_folds):
     print(header)
     print(f"{'-':<22}" + row_cells(folds[folds["detector"] == "forest"]))
 
-    print("\nNew-attack windows caught (mean over the folds), by share of windows labelled and how late:")
-    print(f"{'':<20}{'labelled':>10}" + "".join(f"{f'{d} s late':>12}" for d in DELAYS))
+    print_grid(folds, VARIANTS, "recall new", "{:>12.2f}", "New-attack windows caught (mean over the folds), "
+               "by share of windows labelled and how late:")
+    print_grid(folds, ["online"], "drifts", "{:>12.1f}", "Drift detections while testing (mean per fold; online + "
+               "anomaly's forest learns the same labels, so it has the same):")
     for name in ONLINE:
-        table, none = grid(folds, name, "recall new")
+        print(f"\n{name}: new-attack windows caught (%), by held-out seed:")
+        print(by_seed(folds, name, "recall new").mul(100).to_string(float_format=lambda v: f"{v:.0f}"))
+
+
+def print_grid(folds, names, column, number, title):
+    """A column's mean over the folds for each online detector named, by share of windows
+    labelled and how late, and with no labels."""
+    print(f"\n{title}")
+    print(f"{'':<30}{'labelled':>10}" + "".join(f"{f'{d} s late':>12}" for d in DELAYS))
+    for name in names:
+        table, none = grid(folds, name, column)
         for i, share in enumerate(SHARES):
-            print(f"{(name if i == 0 else ''):<20}{share:>10.0%}"
-                  + "".join(f"{table.loc[share, d]:>12.2f}" for d in DELAYS))
-        print(f"{'':<20}{'none':>10}{none:>12.2f}")
+            print(f"{(name if i == 0 else ''):<30}{share:>10.0%}"
+                  + "".join(number.format(table.loc[share, d]) for d in DELAYS))
+        print(f"{'':<30}{'none':>10}" + number.format(none))
 
 
 def plot(folds, path, n_folds):
@@ -154,13 +181,15 @@ def run(dataset, switch, out):
         test_attacks = {run: run_attacks[run] for run in test["run"].unique()}
         cases = [("forest", np.nan, np.nan, Forest(seed=int(held_out)))]
         cases += [(name, share, delay, Online(seed=int(held_out), label_delay=delay or 0.0, label_share=share,
-                                              anomaly_score=with_score))
-                  for name, with_score in ONLINE.items() for share, delay in SETTINGS]
+                                              **settings))
+                  for name, settings in VARIANTS.items() for share, delay in SETTINGS]
         for name, share, delay, detector in cases:
             alarm = alarms(detector.fit(train).predict(test), test)
             each = attack_by_attack(alarm, test, test_attacks)
             key = {"held_out_seed": held_out, "detector": name, "label share": share, "label delay": delay}
-            folds.append({**key, **score(alarm, test, test_periods), **known_and_new(alarm, test, each)})
+            drifts = len(detector.drifts) if isinstance(detector, Online) else np.nan  # while testing
+            folds.append({**key, **score(alarm, test, test_periods), **known_and_new(alarm, test, each),
+                          "drifts": drifts})
             per_attack += [{**key, "scenario": runs.loc[a["run"], "scenario"], **a} for a in each]
         print(f"  seed {held_out}: {len(cases)} runs of the detectors in {time.time() - began:.0f} s", flush=True)
 

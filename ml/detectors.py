@@ -102,14 +102,23 @@ class Forest:
 class Online:
     """Learns from all training labels first, then keeps learning while it runs, from a share of
     the labels released some time late, as an analyst confirming alerts would provide them.
-    Test-then-train: each window is predicted before anything is learned from it."""
+    Test-then-train: each window is predicted before anything is learned from it.
 
-    def __init__(self, seed=0, label_delay=30.0, label_share=0.2, anomaly_score=True):
+    Each of the forest's trees has two ADWIN detectors watching its error rate: a warning starts
+    a background tree, and a confirmed drift swaps it in. With drift_detection=False the trees get
+    no detectors, so none is ever replaced and they can only keep growing (E6 compares the two)."""
+
+    def __init__(self, seed=0, label_delay=30.0, label_share=0.2, anomaly_score=True, drift_detection=True):
         self.name = "online + anomaly" if anomaly_score else "online"
+        if not drift_detection:
+            self.name += ", drift detection off"
         self.seed, self.label_delay, self.label_share = seed, label_delay, label_share
         self.anomaly_score = anomaly_score
-        self.forest = river_forest.ARFClassifier(n_models=10, drift_detector=drift.ADWIN(delta=0.001),
-                                                 warning_detector=drift.ADWIN(delta=0.01), seed=seed)
+        if drift_detection:
+            detectors = {"drift_detector": drift.ADWIN(delta=0.001), "warning_detector": drift.ADWIN(delta=0.01)}
+        else:
+            detectors = {"drift_detector": drift.NoDrift(), "warning_detector": drift.NoDrift()}
+        self.forest = river_forest.ARFClassifier(n_models=10, seed=seed, **detectors)
         self.normal = anomaly.HalfSpaceTrees(n_trees=25, height=8, window_size=250, seed=seed)
 
     def scaled(self, x):
