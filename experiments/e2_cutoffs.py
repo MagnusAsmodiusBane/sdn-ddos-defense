@@ -7,9 +7,9 @@ Online + anomaly flags a window when its online forest does or when its anomaly 
 the cutoff, and nothing it learns depends on the cutoff. So its alarms for any cutoff follow
 exactly from E2's saved results, without running the detectors again; the script first checks
 that E2's own cutoff gives back E2's alarms. A rule sets each fold's cutoff at a percentile of
-the anomaly scores of the training windows labelled normal: all of them, as E2 did with the
-99th, or all but those in the 10 s after an attack, while its leftover rules are still in the
-tables.
+the anomaly scores of the training windows labelled normal: all of them, as E2 first did, or
+all but those in the 10 s after an attack, while its leftover rules are still in the tables.
+E2 now uses the second, at the 99th percentile.
 
 Reads E2's results from data/results/<dataset>/, so run experiments/e2_drift.py first, and
 writes there: e2_cutoffs.txt (everything printed), e2_cutoffs.csv (each rule's results for
@@ -33,7 +33,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 
 PERCENTILES = [90, 95, 97.5, 99, 99.5, 99.9]
-E2_PERCENTILE = 99
+E2_RULE, E2_PERCENTILE = "no aftermath", 99  # the rule the online detector uses (ml/detectors.py)
 RULES = {"all": "all training windows labelled normal",
          "no aftermath": "the same, leaving out the 10 s after each attack"}
 GROUPS = {"new attack": "new attacks", "known attack": "known attacks", "crowd": "flash crowds",
@@ -82,7 +82,7 @@ def print_tables(results, normal, seeds):
         print(header)
         for p in PERCENTILES:
             r = results[(results["rule"] == rule) & (results["percentile"] == p)]
-            name = f"{p:g}" + (" (E2)" if rule == "all" and p == E2_PERCENTILE else "")
+            name = f"{p:g}" + (" (E2)" if rule == E2_RULE and p == E2_PERCENTILE else "")
             print(f"{name:<14}{cell(r['cutoff'], 2):>14}" + "".join(f"{cell(r[g], 0, True):>15}" for g in GROUPS))
     alone = results[results["rule"] == "online forest alone"]
     print("\nWithout the anomaly score (the online forest alone):")
@@ -121,8 +121,8 @@ def plot(curves, results, seeds, path):
             r = mine[mine["rule"] == rule]
             ax.plot(r["crowd"] * 100, r["new attack"] * 100, ls="none", marker=marker, ms=4.5,
                     mfc="white", mec=INK_2, mew=0.9)
-        e2 = mine[(mine["rule"] == "all") & (mine["percentile"] == E2_PERCENTILE)]
-        ax.plot(e2["crowd"] * 100, e2["new attack"] * 100, ls="none", marker="o", ms=5.5, color=INK)
+        e2 = mine[(mine["rule"] == E2_RULE) & (mine["percentile"] == E2_PERCENTILE)]
+        ax.plot(e2["crowd"] * 100, e2["new attack"] * 100, ls="none", marker="s", ms=5.5, color=INK)
         ax.set_title(f"held-out seed {seed}")
         ax.set_xlim(-4, 104)
         ax.set_ylim(-4, 104)
@@ -135,7 +135,8 @@ def plot(curves, results, seeds, path):
                       label="percentile of all normal windows"),
                Line2D([], [], ls="none", marker="s", ms=4.5, mfc="white", mec=INK_2,
                       label="percentile without the 10 s after attacks"),
-               Line2D([], [], ls="none", marker="o", ms=5.5, color=INK, label="E2's cutoff (99th of all)")]
+               Line2D([], [], ls="none", marker="s", ms=5.5, color=INK,
+                      label="E2's cutoff: the 99th, without the 10 s after attacks")]
     height = fig.get_figheight()
     fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.015, top), ncol=4, frameon=False,
                fontsize=7.5, handlelength=1.6, columnspacing=1.4)
@@ -160,7 +161,8 @@ def run(dataset, switch, out):
     for seed in seeds:
         mine = windows[windows["seed"] == seed]
         scores = normal[normal["held_out_seed"] == seed]
-        if not np.array_equal(replay(mine, np.quantile(scores["score"], E2_PERCENTILE / 100)), mine["e2 alarm"]):
+        e2_cutoff = np.quantile(calibration(scores, E2_RULE)["score"], E2_PERCENTILE / 100)
+        if not np.array_equal(replay(mine, e2_cutoff), mine["e2 alarm"]):
             sys.exit(f"Replaying held-out seed {seed} at E2's cutoff doesn't give E2's alarms, so the replay is wrong.")
         results.append({"held_out_seed": seed, "rule": "online forest alone", "percentile": np.nan,
                         "cutoff": np.inf, **rates(mine, replay(mine, np.inf))})

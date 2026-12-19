@@ -153,3 +153,21 @@ def test_online_keeps_the_scores_its_cutoff_comes_from():
     assert (train.loc[scored.index, "attack_share"] == 0).all()
     assert scored.index.is_monotonic_increasing  # scored in time order
     assert detector.cutoff == np.quantile(scored, 0.99)
+
+
+def test_the_cutoff_leaves_out_the_10_s_after_attacks():
+    rng = np.random.default_rng(3)
+    n = 800
+    train = pd.DataFrame({c: rng.normal(1.0, 0.05, n) for c in FEATURES})
+    train["time"] = 2.0 * np.arange(n)
+    train["attack_share"] = np.where((np.arange(n) >= 600) & (np.arange(n) < 620), 1.0, 0.0)
+    train["kind"] = np.select([train["attack_share"] == 1, (np.arange(n) >= 620) & (np.arange(n) < 640)],
+                              ["attack", "aftermath"], "calm")
+    train.loc[train["kind"] != "calm", "pkts_per_s"] = 50.0  # the leftovers still look like the attack
+    train["flash_crowd"] = False
+    detector = Online(seed=1).fit(train)
+    scores = detector.normal_scores
+    after = (train.loc[scores.index, "kind"] == "aftermath").to_numpy()
+    assert after.any()  # scored and kept, but left out of the cutoff
+    assert detector.cutoff == np.quantile(scores[~after], 0.99)
+    assert detector.cutoff < np.quantile(scores, 0.99)  # with them, it would be higher

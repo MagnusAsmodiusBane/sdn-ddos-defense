@@ -8,7 +8,8 @@ and say, window by window, whether each looks like an attack.
     online      river's adaptive random forest (10 trees, each with its own ADWIN drift
                 detector), which keeps learning from the labels it is given while it runs,
                 optionally with a Half-Space Trees anomaly score that learns what normal
-                traffic looks like and flags what doesn't
+                traffic looks like and flags what doesn't: anything scoring above 99% of the
+                normal training windows, leaving out the 10 s after each attack
 
 Each has fit(train), on a table of training windows, and predict(test), which takes windows
 in time order and returns True for each one that looks like an attack. The alarm rule (two
@@ -121,8 +122,9 @@ class Online:
             self.normal.learn_one(self.scaled(x))  # it models normal traffic only
 
     def fit(self, train):
-        """Learns the training windows in time order. Keeps the anomaly scores the cutoff comes
-        from in self.normal_scores, by row of train."""
+        """Learns the training windows in time order, then sets the anomaly score's cutoff. Keeps
+        the scores of the normal windows in self.normal_scores, by row of train, including those
+        the cutoff leaves out, so other cutoffs can be tried (experiments/e2_cutoffs.py)."""
         rows = train.sort_values("time")
         inputs = model_inputs(rows)
         self.low = inputs.min().to_dict()
@@ -140,8 +142,15 @@ class Online:
             if share in (0, 1):
                 self.learn(x, bool(share == 1))
         self.normal_scores = pd.Series(scores, index=scored_rows, dtype=float)
-        # An anomaly score above what 99% of those normal windows got counts as an attack
-        self.cutoff = np.quantile(scores, 0.99) if scores else 1.0
+        # An anomaly score above what 99% of normal windows got counts as an attack. The windows in
+        # the 10 s after an attack (kind "aftermath", see ml/scoring.py) are left out: the attack's
+        # leftover rules are still in the tables, so they score high and would push the cutoff up.
+        if "kind" in rows:
+            after_attack = rows.loc[self.normal_scores.index, "kind"].eq("aftermath").to_numpy()
+            calibration = self.normal_scores[~after_attack]
+        else:
+            calibration = self.normal_scores
+        self.cutoff = np.quantile(calibration, 0.99) if len(calibration) else 1.0
         return self
 
     def predict(self, test):
