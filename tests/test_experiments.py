@@ -1,5 +1,5 @@
 """Tests for the experiments' shared helpers (ml/report.py), E2's split into known and new attacks,
-and the helpers of its plot and its cutoff sweep."""
+the helpers of its plot and its cutoff sweep, and E6's label settings."""
 import numpy as np
 import pandas as pd
 import pytest
@@ -7,6 +7,7 @@ import pytest
 from experiments.e2_cutoffs import rates, replay, seed_windows
 from experiments.e2_drift import is_new, known_and_new, training_windows
 from experiments.e2_plot import crowd_spans, score_summary
+from experiments.e6_labels import DELAYS, E2_SETTING, SETTINGS, SHARES, grid, setting_rows
 from ml.report import cell, printed_to
 
 
@@ -93,3 +94,21 @@ def test_each_test_window_gets_its_group_and_the_online_forest_s_flag():
     assert windows["online flag"].tolist() == [False, True]  # the online forest's, not the batch forest's
     assert windows["score"].tolist() == [0.3, 0.9] and windows["e2 alarm"].tolist() == [False, True]
     assert windows["seed"].tolist() == [3, 3]
+
+
+def test_e6_tries_every_mix_of_share_and_delay_and_no_labels_at_all():
+    assert len(SETTINGS) == len(SHARES) * len(DELAYS) + 1
+    assert {(share, delay) for share, delay in SETTINGS if share} == {(s, d) for s in SHARES for d in DELAYS}
+    assert (0.0, None) in SETTINGS and E2_SETTING in SETTINGS
+
+
+def test_e6_grid_has_a_row_per_share_and_a_column_per_delay():
+    folds = pd.DataFrame([{"detector": "online", "label share": share, "label delay": delay,
+                           "recall new": share + delay / 1000} for share, delay in SETTINGS if share]
+                         + [{"detector": "online", "label share": 0.0, "label delay": np.nan, "recall new": 0.5},
+                            {"detector": "forest", "label share": np.nan, "label delay": np.nan, "recall new": 0.9}])
+    table, none = grid(folds, "online", "recall new")
+    assert table.index.tolist() == SHARES and table.columns.tolist() == DELAYS
+    assert table.loc[0.2, 60] == 0.2 + 60 / 1000 and none == 0.5
+    assert setting_rows(folds, "online", 0.05, 10)["recall new"].tolist() == [0.05 + 10 / 1000]
+    assert setting_rows(folds, "online", 0.0, None)["recall new"].tolist() == [0.5]

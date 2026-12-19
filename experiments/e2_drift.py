@@ -116,10 +116,12 @@ def main():
         run(args.dataset, args.switch, out)
 
 
-def run(dataset, switch, out):
+def prepare(dataset, switch):
+    """What E2's test needs (E6 runs the same test): the windows at one switch and each run's
+    attacks (as load_windows gives them), each run's seed, scenario and place in its seed's
+    order, each run's stretches of attack traffic, and its attacks, each marked new or not."""
     rows, periods = load_windows(dataset, switch)
-    seeds = sorted(rows["seed"].unique())
-    if len(seeds) < 2:
+    if rows["seed"].nunique() < 2:
         sys.exit("Leaving one seed out needs runs with at least 2 different seeds")
     runs = rows.groupby("run").agg(seed=("seed", "first"), scenario=("scenario", "first"), began=("time", "min"))
     runs["place"] = runs.groupby("seed")["began"].rank(method="first").astype(int) - 1  # order within its seed
@@ -127,6 +129,12 @@ def run(dataset, switch, out):
     stretches = {run: attack_stretches(path) for run, path in labels.items()}
     run_attacks = {run: [dict(a, new=any(is_new(label, runs.loc[run, "scenario"]) for label in a["labels"]))
                          for a in attacks(path)] for run, path in labels.items()}
+    return rows, periods, runs, stretches, run_attacks
+
+
+def run(dataset, switch, out):
+    rows, periods, runs, stretches, run_attacks = prepare(dataset, switch)
+    seeds = sorted(rows["seed"].unique())
 
     kinds = rows["kind"].value_counts()
     print(f"{len(runs)} runs, {len(rows):,} windows at s{switch}: "

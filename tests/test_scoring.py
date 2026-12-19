@@ -171,3 +171,15 @@ def test_the_cutoff_leaves_out_the_10_s_after_attacks():
     assert after.any()  # scored and kept, but left out of the cutoff
     assert detector.cutoff == np.quantile(scores[~after], 0.99)
     assert detector.cutoff < np.quantile(scores, 0.99)  # with them, it would be higher
+
+
+def test_online_learns_nothing_while_testing_without_labels(obvious):
+    train, test = obvious
+    flipped = test.assign(attack_share=1.0 - test["attack_share"])  # labels that would make it relearn everything
+    without = Online(seed=1, label_delay=0.0, label_share=0.0, anomaly_score=False)
+    flags = without.fit(train).predict(flipped)
+    with_labels = Online(seed=1, label_delay=0.0, label_share=1.0, anomaly_score=False)
+    with_labels.fit(train).predict(flipped)
+    assert with_labels.drifts and not without.drifts  # no labels: nothing learned, so no drift found
+    unflipped = Online(seed=1, label_delay=0.0, label_share=0.0, anomaly_score=False).fit(train).predict(test)
+    assert (flags == unflipped).all()  # what the labels would have said made no difference
