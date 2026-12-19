@@ -15,8 +15,10 @@ An attack counts as new if any part of it is new: mixed's UDP flood, which a SYN
 and outlasts, is one new attack. Recall counts each window by its own traffic.
 
 Writes to data/results/<dataset>/: e2_tables.txt (everything printed), e2_folds.csv (each
-fold's scores), e2_attacks.csv (each attack's recall and delay, for every detector and fold)
-and e2_alarms.parquet (every detector's verdict on every window).
+fold's scores, and the anomaly score's cutoff), e2_attacks.csv (each attack's recall and
+delay, for every detector and fold), e2_drifts.csv (each time the online forest's ADWIN
+detectors found drift) and e2_alarms.parquet (every detector's verdict on every window, with
+the anomaly score). experiments/e2_plot.py draws them.
 """
 import argparse
 import sys
@@ -135,7 +137,7 @@ def run(dataset, switch, out):
           f"{dropped:,} of the {len(rows):,} windows.")
     print(f"Leaving out one of {len(seeds)} seeds at a time:", flush=True)
 
-    folds, per_attack, verdicts = [], [], []
+    folds, per_attack, verdicts, drifts = [], [], [], []
     for held_out in seeds:
         train = training_windows(rows[rows["seed"] != held_out], stretches)
         test = rows[rows["seed"] == held_out]
@@ -148,23 +150,33 @@ def run(dataset, switch, out):
             alarm = alarms(flags, test)
             timings.append(f"{detector.name} {time.time() - began:.0f} s")
             each = attack_by_attack(alarm, test, test_attacks)
-            folds.append({"held_out_seed": held_out, "detector": detector.name,
+            cutoff = detector.cutoff if getattr(detector, "anomaly_score", False) else np.nan
+            folds.append({"held_out_seed": held_out, "detector": detector.name, "cutoff": cutoff,
                           **score(alarm, test, test_periods), **known_and_new(alarm, test, each)})
             per_attack += [{"held_out_seed": held_out, "detector": detector.name,
                             "scenario": runs.loc[a["run"], "scenario"], "place": runs.loc[a["run"], "place"], **a}
                            for a in each]
             verdicts.append(pd.DataFrame({"run": test["run"], "t": test["t"], "kind": test["kind"],
-                                          "detector": detector.name, "flag": flags, "alarm": alarm}))
+                                          "detector": detector.name, "flag": flags, "alarm": alarm,
+                                          "anomaly score": getattr(detector, "scores", np.nan)}))
+            drifts += [{"held_out_seed": held_out, "detector": detector.name, "run": test["run"].iloc[p],
+                        "t": test["t"].iloc[p]} for p in getattr(detector, "drifts", [])]
         print(f"  seed {held_out}: " + ", ".join(timings), flush=True)
 
     folds, per_attack = pd.DataFrame(folds), pd.DataFrame(per_attack)
+    drifts = pd.DataFrame(drifts, columns=["held_out_seed", "detector", "run", "t"])
     per_attack["labels"] = per_attack["labels"].str.join(", ")
     print_tables(folds, per_attack, len(seeds))
+    # both online detectors share one forest, so they find the same drift
+    found = drifts[drifts["detector"] == "online"].groupby("held_out_seed").size().reindex(seeds, fill_value=0)
+    print("\nDrift found by the online forest's ADWIN detectors while testing: "
+          + ", ".join(f"seed {seed} {n}" for seed, n in found.items()))
 
     folds.to_csv(out / "e2_folds.csv", index=False)
     per_attack.to_csv(out / "e2_attacks.csv", index=False)
+    drifts.to_csv(out / "e2_drifts.csv", index=False)
     pd.concat(verdicts).to_parquet(out / "e2_alarms.parquet", index=False)
-    print(f"\nWrote e2_tables.txt, e2_folds.csv, e2_attacks.csv and e2_alarms.parquet to {out}")
+    print(f"\nWrote e2_tables.txt, e2_folds.csv, e2_attacks.csv, e2_drifts.csv and e2_alarms.parquet to {out}")
 
 
 if __name__ == "__main__":

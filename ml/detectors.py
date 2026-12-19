@@ -139,17 +139,25 @@ class Online:
         return self
 
     def predict(self, test):
+        """Also keeps, for the windows just predicted, each one's anomaly score (self.scores, NaN
+        without the anomaly score) and the positions in test at which the forest's ADWIN drift
+        detectors fired (self.drifts, one entry per detection)."""
         rng = random.Random(self.seed)
         pending = deque()  # labels on their way: (time they arrive, features, attack?)
-        flags = []
-        for x, now, share in zip(model_inputs(test).to_dict("records"), test["time"], test["attack_share"]):
+        flags, self.scores, self.drifts = [], [], []
+        drifts_seen = self.forest.n_drifts_detected()
+        windows = zip(model_inputs(test).to_dict("records"), test["time"], test["attack_share"])
+        for position, (x, now, share) in enumerate(windows):
             while pending and pending[0][0] <= now:
                 _, old_x, attack = pending.popleft()
                 self.learn(old_x, attack)
-            attack = self.forest.predict_proba_one(x).get(True, 0.0) >= 0.5
-            if self.anomaly_score and not attack:
-                attack = self.normal.score_one(self.scaled(x)) > self.cutoff
+            drifts = self.forest.n_drifts_detected()
+            self.drifts += [position] * (drifts - drifts_seen)
+            drifts_seen = drifts
+            score = self.normal.score_one(self.scaled(x)) if self.anomaly_score else np.nan
+            attack = self.forest.predict_proba_one(x).get(True, 0.0) >= 0.5 or score > self.cutoff
             flags.append(attack)
+            self.scores.append(score)
             if share in (0, 1) and rng.random() < self.label_share:
                 pending.append((now + self.label_delay, x, bool(share == 1)))
         return np.array(flags)

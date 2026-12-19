@@ -1,8 +1,11 @@
-"""Tests for the experiments' shared helpers (ml/report.py) and E2's split into known and new attacks."""
+"""Tests for the experiments' shared helpers (ml/report.py), E2's split into known and new attacks,
+and the helpers of its plot."""
 import numpy as np
 import pandas as pd
+import pytest
 
 from experiments.e2_drift import is_new, known_and_new, training_windows
+from experiments.e2_plot import crowd_spans, score_summary
 from ml.report import cell, printed_to
 
 
@@ -44,3 +47,22 @@ def test_known_and_new_attacks_are_scored_apart():
     assert scores["recall known"] == 1.0 and scores["recall new"] == 0.5
     assert scores["missed known"] == 0 and scores["delay known"] == 2.0
     assert scores["missed new"] == 1 and scores["attacks new"] == 2 and scores["delay new"] == 6.0
+
+
+def test_crowd_spans_join_back_to_back_stretches(tmp_path):
+    labels = tmp_path / "labels.csv"
+    labels.write_text("start_s,end_s,start_time,end_time,label,tag\n0,150,0,150,normal,\n"
+                      "150,170,150,170,normal,flash_crowd\n170,190,170,190,icmp,flash_crowd\n"
+                      "190,210,190,210,normal,flash_crowd\n210,300,210,300,normal,\n")
+    assert crowd_spans(labels) == [(150.0, 210.0)]
+
+
+def test_score_summary_compares_kinds_of_window_with_the_cutoff():
+    rows = pd.DataFrame({"run": "r", "t": [2.0, 4.0, 6.0, 8.0, 10.0], "label": ["normal", "udp", "udp", "udp", "syn"],
+                         "scenario": "demo", "seed": 1})
+    scored = pd.DataFrame({"run": "r", "t": [2.0, 4.0, 6.0, 8.0, 10.0], "kind": ["calm"] + ["attack"] * 4,
+                           "anomaly score": [0.5, 0.95, 0.97, 0.85, 0.99]})
+    table = score_summary(scored, rows, pd.Series({1: 0.9}))
+    assert table.loc[1, "cutoff"] == 0.9 and table.loc[1, "calm"] == 0.5
+    assert table.loc[1, "new attack"] == 0.95 and table.loc[1, "known attack"] == 0.99
+    assert table.loc[1, "new above cutoff"] == pytest.approx(2 / 3)  # 0.95 and 0.97 are above 0.9; 0.85 isn't

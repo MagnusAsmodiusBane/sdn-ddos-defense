@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from ml import scoring
-from ml.detectors import FEATURES, make_detectors
+from ml.detectors import FEATURES, Online, make_detectors
 
 
 def windows(ends, run="r", share=0.0, crowd=False):
@@ -115,3 +115,25 @@ def test_each_detector_flags_an_obvious_flood(obvious, detector):
     assert flags.dtype == bool and len(flags) == len(test)
     assert flags[attack].mean() > 0.9
     assert flags[~attack].mean() < 0.1
+
+
+def test_online_keeps_each_window_s_anomaly_score(obvious):
+    train, test = obvious
+    detector = Online(seed=1)
+    detector.fit(train).predict(test)
+    scores = np.array(detector.scores)
+    attack = (test["attack_share"] == 1).to_numpy()
+    assert len(scores) == len(test) and ((scores >= 0) & (scores <= 1)).all()
+    assert scores[attack].mean() > scores[~attack].mean()
+    plain = Online(seed=1, anomaly_score=False)
+    plain.fit(train).predict(test)
+    assert np.isnan(plain.scores).all()
+
+
+def test_online_notes_where_its_drift_detectors_fire(obvious):
+    train, test = obvious
+    flipped = test.assign(attack_share=1.0 - test["attack_share"])  # every label now says the opposite
+    detector = Online(seed=1, label_delay=0.0, label_share=1.0, anomaly_score=False)
+    detector.fit(train).predict(flipped)
+    assert detector.drifts and all(0 < p < len(test) for p in detector.drifts)
+    assert detector.drifts == sorted(detector.drifts)
