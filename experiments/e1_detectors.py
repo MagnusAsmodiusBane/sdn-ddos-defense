@@ -8,8 +8,9 @@ over the folds. The online detectors learn from every training label first; on t
 seed they get 20% of the labels, 30 s late. Uses one switch: s1, the core, which carries
 every attack.
 
-Writes to data/results/<dataset>/: e1_folds.csv and e1_by_attack.csv (each fold's scores)
-and e1_alarms.parquet (every detector's verdict on every window).
+Writes to data/results/<dataset>/: e1_tables.txt (everything printed), e1_folds.csv and
+e1_by_attack.csv (each fold's scores) and e1_alarms.parquet (every detector's verdict on
+every window).
 """
 import argparse
 import sys
@@ -21,17 +22,8 @@ import pandas as pd
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 from ml.detectors import make_detectors  # noqa: E402
+from ml.report import cell, printed_to  # noqa: E402
 from ml.scoring import alarms, load_windows, recall_by_attack, score  # noqa: E402
-
-
-def cell(values, decimals, percent=False):
-    """Mean ± standard deviation over the folds that have a value ('-' if none do)."""
-    values = values.dropna() * (100 if percent else 1)
-    if values.empty:
-        return "-"
-    if len(values) == 1:
-        return f"{values.mean():.{decimals}f}"
-    return f"{values.mean():.{decimals}f} ± {values.std():.{decimals}f}"
 
 
 def print_tables(folds, by_attack, n_folds, attacks_per_fold):
@@ -66,13 +58,18 @@ def main():
     args = parser.parse_args()
     if not any(args.dataset.glob("*.parquet")):
         sys.exit(f"No Parquet files in {args.dataset}. Make them with ml/dataset.py first.")
+    out = REPO / "data" / "results" / args.dataset.name
+    with printed_to(out / "e1_tables.txt"):
+        run(args.dataset, args.switch, out)
 
-    rows, periods = load_windows(args.dataset, args.switch)
+
+def run(dataset, switch, out):
+    rows, periods = load_windows(dataset, switch)
     seeds = sorted(rows["seed"].unique())
     if len(seeds) < 2:
         sys.exit("Leaving one seed out needs runs with at least 2 different seeds")
     kinds = rows["kind"].value_counts()
-    print(f"{rows['run'].nunique()} runs, {len(rows):,} windows at s{args.switch}: "
+    print(f"{rows['run'].nunique()} runs, {len(rows):,} windows at s{switch}: "
           + ", ".join(f"{k} {kinds.get(k, 0):,}" for k in ("attack", "calm", "crowd", "aftermath", "straddle")))
     print(f"{sum(len(p) for p in periods.values())} attacks in all. Leaving out one of {len(seeds)} seeds "
           "at a time:", flush=True)
@@ -99,12 +96,10 @@ def main():
     attacks_per_fold = int(folds["attacks"].mean())
     print_tables(folds, by_attack, len(seeds), attacks_per_fold)
 
-    out = REPO / "data" / "results" / args.dataset.name
-    out.mkdir(parents=True, exist_ok=True)
     folds.to_csv(out / "e1_folds.csv", index=False)
     by_attack.to_csv(out / "e1_by_attack.csv", index=False)
     pd.concat(verdicts).to_parquet(out / "e1_alarms.parquet", index=False)
-    print(f"\nWrote e1_folds.csv, e1_by_attack.csv and e1_alarms.parquet to {out}")
+    print(f"\nWrote e1_tables.txt, e1_folds.csv, e1_by_attack.csv and e1_alarms.parquet to {out}")
 
 
 if __name__ == "__main__":

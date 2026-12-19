@@ -26,6 +26,13 @@ def test_back_to_back_attack_stretches_count_as_one_attack(tmp_path):
                       "120,150,120,150,normal,flash_crowd\n150,160,150,160,icmp,flash_crowd\n"
                       "160,170,160,170,normal,\n")
     assert scoring.attack_periods(labels) == [(30.0, 120.0), (150.0, 160.0)]
+    assert [a["labels"] for a in scoring.attacks(labels)] == [["udp", "syn+udp", "syn"], ["icmp"]]
+
+
+def test_windows_that_overlap_a_span():
+    rows = pd.concat([windows(range(2, 22, 2), "a"), windows([6], "b")], ignore_index=True)
+    found = scoring.overlapping(rows, {"a": [(5.0, 9.0)]})
+    assert rows["t"][found].tolist() == [6.0, 8.0, 10.0]  # a's windows 4-6, 6-8 and 8-10 s; b has no span
 
 
 def test_kinds_of_window():
@@ -63,6 +70,18 @@ def test_no_alarms_scores_zero_f1_not_an_error():
     rows["kind"] = "attack"
     scores = scoring.score(np.array([False, False]), rows, {"r": [(0.0, 4.0)]})
     assert scores["f1"] == 0 and np.isnan(scores["precision"]) and scores["missed"] == 1
+
+
+def test_attack_by_attack():
+    rows = windows(range(2, 42, 2))
+    inside = rows["t"].isin([12, 14, 16, 18, 20, 32, 34, 36])  # wholly inside 9-20 s or 30-36 s
+    rows["kind"] = np.where(inside, "attack", "calm")              # (8-10 s straddles the first start)
+    alarm = rows["t"].isin([14, 16]).to_numpy()
+    attacks = [{"start": 9.0, "end": 20.0, "labels": ["syn"]},
+               {"start": 30.0, "end": 36.0, "labels": ["udp"], "new": True}]
+    scores = scoring.attack_by_attack(alarm, rows, {"r": attacks})
+    assert [(s["windows"], s["recall"], s["delay s"]) for s in scores] == [(5, 0.4, 5.0), (3, 0.0, None)]
+    assert scores[1]["new"] and scores[0]["labels"] == ["syn"] and scores[0]["run"] == "r"
 
 
 @pytest.fixture(scope="module")

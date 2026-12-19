@@ -28,19 +28,41 @@ def find_labels(dataset, run):
     return found
 
 
+def attack_stretches(labels_path):
+    """The run's stretches of attack traffic as (start, end, label), in time order."""
+    with open(labels_path, newline="") as f:
+        return [(float(s["start_s"]), float(s["end_s"]), s["label"]) for s in csv.DictReader(f)
+                if s["label"] != "normal"]
+
+
+def attacks(labels_path):
+    """The run's attacks, with back-to-back attack stretches joined into one: dicts of start
+    and end seconds and the labels of the stretches joined."""
+    joined = []
+    for start, end, label in attack_stretches(labels_path):
+        if joined and joined[-1]["end"] == start:
+            joined[-1]["end"] = end
+            joined[-1]["labels"].append(label)
+        else:
+            joined.append({"start": start, "end": end, "labels": [label]})
+    return joined
+
+
 def attack_periods(labels_path):
     """The run's attacks as (start, end) seconds, with back-to-back attack stretches joined."""
-    periods = []
-    with open(labels_path, newline="") as f:
-        for s in csv.DictReader(f):
-            if s["label"] == "normal":
-                continue
-            start, end = float(s["start_s"]), float(s["end_s"])
-            if periods and periods[-1][1] == start:
-                periods[-1] = (periods[-1][0], end)
-            else:
-                periods.append((start, end))
-    return periods
+    return [(a["start"], a["end"]) for a in attacks(labels_path)]
+
+
+def overlapping(rows, spans):
+    """True for each window that overlaps one of its run's (start, end) spans (spans maps
+    run -> list of spans, in seconds from the run's start)."""
+    end, start = rows["t"].to_numpy(), (rows["t"] - rows["interval"]).to_numpy()
+    found = np.zeros(len(rows), dtype=bool)
+    for run, run_spans in spans.items():
+        in_run = (rows["run"] == run).to_numpy()
+        for span_start, span_end in run_spans:
+            found |= in_run & (end > span_start) & (start < span_end)
+    return found
 
 
 def window_kinds(rows, periods):
@@ -83,6 +105,25 @@ def detection_delays(alarm, rows, periods):
             hits = end[in_run & alarm & (end > attack_start) & (start < attack_end)]
             delays.append(hits.min() - attack_start if len(hits) else None)
     return delays
+
+
+def attack_by_attack(alarm, rows, run_attacks):
+    """For each attack (run_attacks maps run -> attacks() of its labels.csv), its run and its
+    own keys, plus: the share of its windows with an alarm, counting the windows wholly inside
+    it, and its detection delay as in detection_delays (None if it raised no alarm)."""
+    kind = rows["kind"].to_numpy()
+    end, start = rows["t"].to_numpy(), (rows["t"] - rows["interval"]).to_numpy()
+    scores = []
+    for run, run_attacks_ in run_attacks.items():
+        in_run = (rows["run"] == run).to_numpy()
+        for a in run_attacks_:
+            during = in_run & (end > a["start"]) & (start < a["end"])
+            inside = during & (kind == "attack")
+            hits = end[during & alarm]
+            scores.append({"run": run, **a, "windows": int(inside.sum()),
+                           "recall": alarm[inside].mean() if inside.any() else np.nan,
+                           "delay s": hits.min() - a["start"] if len(hits) else None})
+    return scores
 
 
 def score(alarm, rows, periods):
