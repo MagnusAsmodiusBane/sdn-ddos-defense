@@ -23,9 +23,11 @@ counts blocks, not how long they would have lasted or what they would have cost.
 Two more answers come with it. For each detector, the attacks never blocked, split by whether the
 alarm was on while they ran: a quiet attacker can raise the alarm yet never send enough over its
 usual rate to be singled out. And the controller's own setup (online + anomaly, waiting a window)
-is replayed again with each host's usual rate taken from fewer of its calm polls (MEMORIES). A
-short memory catches up with a host that just joined a flash crowd, which the 15-poll memory still
-takes for quiet, but it also catches up with an attacker the detector is slow to flag.
+is replayed again with each host's usual rate taken from more or fewer of its calm polls
+(MEMORIES). A short memory catches up sooner with a host that just joined a flash crowd, which a
+long one still takes for quiet, but also with an attacker the detector is slow to flag. The
+controller's 7 polls came from this table: with 15, an attack hidden in a flash crowd got crowd
+clients blocked too.
 
 Writes to data/results/<dataset>/: e3_tables.txt (everything printed), e3_blocks.csv (every
 block of every replay, with the memory it used) and e3_attacks.csv (every attack of every replay:
@@ -246,7 +248,7 @@ def print_findings(blocks, attacks, crowd_alarms, runs):
     by_memory = [d[d["detector"] == LIVE].assign(detector=lambda d: d["memory"].map(memory_label))
                  for d in (blocks, attacks)]
     print_summary(summary(*by_memory, {}, runs), runs, first="usual rate from", alarms=False,
-                  title=f"{LIVE} again, each host's usual rate taken from fewer of its calm polls:")
+                  title=f"{LIVE} again, each host's usual rate taken from its last N calm polls:")
     print(f"\nAttacks blocked otherwise than with {memory_label(USUAL_POLLS)}:")
     for memory, change, attack, n in memory_changes(attacks):
         print(f"  {memory_label(memory)}: {change} {attack}, in {n} run{'s' * (n != 1)}")

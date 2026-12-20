@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from controller.store import FEATURE_COLUMNS, Store
+from controller.store import FEATURE_COLUMNS, SESSION_COLUMNS, Store
 from experiments import e4_mitigation as e4
 
 T0 = 1000.0
@@ -19,7 +19,7 @@ STRETCHES = [(0, 20, "normal", ""), (20, 40, "syn", ""), (40, 50, "normal", ""),
              (60, 70, "normal", ""), (70, 80, "udp", ""), (80, 85, "normal", ""), (85, 95, "udp", ""),
              (95, 100, "normal", "")]
 SETTINGS = {"poll": 2.0, "model": "data/models/v1.pkl", "switch": 1, "respond": "block", "rise": 100.0,
-            "protect": "10.0.0.100,10.0.0.101", "packet_in_cap": 100.0}
+            "protect": "10.0.0.100,10.0.0.101", "packet_in_cap": 100.0, "usual_polls": 7}
 
 
 def write_requests(path, rows):
@@ -89,7 +89,7 @@ def measured(tmp_path):
 
 def test_each_attack_is_a_part_named_apart_when_its_kind_repeats(measured):
     assert list(measured) == ["calm", "syn", "flash crowd", "udp 70-80 s", "udp 85-95 s", "after an attack"]
-    assert {row["arm"] for row in measured.values()} == {"block + cap 100"}
+    assert {row["arm"] for row in measured.values()} == {"block, 7-poll memory + cap 100"}
 
 
 def test_web_success_and_slow_successes_during_an_attack(measured):
@@ -134,11 +134,28 @@ def test_what_the_controller_carried(measured):
 def test_each_run_takes_the_settings_of_the_controller_running_then(tmp_path):
     db = fill_database(tmp_path / "telemetry.sqlite")
     Store(tmp_path / "telemetry.sqlite").add_session({"time": T0 + 500, **SETTINGS, "respond": "", "packet_in_cap": 0})
-    assert e4.arm(e4.settings_at(db, T0)) == "block + cap 100"
+    assert e4.arm(e4.settings_at(db, T0)) == "block, 7-poll memory + cap 100"
     assert e4.arm(e4.settings_at(db, T0 + 600)) == "no defense"
     assert e4.settings_at(db, T0 - 200) is None and e4.arm(None) == "unknown"
     assert e4.arm({**SETTINGS, "respond": "", "model": ""}) == "cap 100, no detector"
+    assert e4.arm({**SETTINGS, "respond": "targeted", "packet_in_cap": 0, "usual_polls": 15}) == "targeted, 15-poll memory"
     assert e4.settings_at(sqlite3.connect(tmp_path / "older.sqlite"), T0) is None  # no sessions table at all
+
+
+def test_sessions_from_before_the_memory_was_recorded_had_the_first_one(tmp_path):
+    older = [c for c in SESSION_COLUMNS if c != "usual_polls"]  # the sessions table as E4 first knew it
+    db = sqlite3.connect(tmp_path / "telemetry.sqlite")
+    db.execute(f"CREATE TABLE sessions ({', '.join(older)})")
+    db.execute(f"INSERT INTO sessions VALUES ({', '.join('?' * len(older))})",
+               [T0 - 100 if c == "time" else SETTINGS[c] for c in older])
+    db.commit()
+    found = e4.settings_at(db, T0)
+    assert found["usual_polls"] is None and found["rise"] == 100.0
+    assert e4.arm(found) == "block, 15-poll memory + cap 100"
+    db.close()
+    Store(tmp_path / "telemetry.sqlite")  # the controller's next start adds the column, empty in the old rows
+    found = e4.settings_at(sqlite3.connect(tmp_path / "telemetry.sqlite"), T0)
+    assert found["usual_polls"] is None and e4.arm(found) == "block, 15-poll memory + cap 100"
 
 
 def test_runs_come_from_batch_folders_or_run_folders(tmp_path):
@@ -166,10 +183,11 @@ def test_lab_host_names(tmp_path):
 def test_the_tables_put_the_arms_side_by_side(capsys):
     parts = pd.DataFrame([{"arm": "no defense", "part": "syn", "web_ok": 0.05, "block_after_s": np.nan},
                           {"arm": "no defense", "part": "syn", "web_ok": 0.07, "block_after_s": np.nan},
-                          {"arm": "block + cap 100", "part": "syn", "web_ok": 0.9, "block_after_s": 2.4}])
+                          {"arm": "block, 7-poll memory + cap 100", "part": "syn", "web_ok": 0.9,
+                           "block_after_s": 2.4}])
     e4.print_tables(parts)
     printed = capsys.readouterr().out
-    assert "no defense" in printed and "block + cap 100" in printed
+    assert "no defense" in printed and "block, 7-poll memory + cap 100" in printed
     syn_rows = [line.split() for line in printed.splitlines() if line.startswith("syn")]
     assert syn_rows[0] == ["syn", "6%", "90%"]  # the mean of 5% and 7%, then the blocking arm
     assert syn_rows[1] == ["syn", "-", "2.4"]

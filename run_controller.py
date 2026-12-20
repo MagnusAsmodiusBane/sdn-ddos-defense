@@ -20,6 +20,8 @@ Response options (need --model):
                      hosts, and when only the anomaly score flagged the alarm, wait a window first
     --rise N         a host is behind the alarm if it sends N packets/s or more over its usual rate (default 100)
     --protect IPS    hosts never blocked, comma-separated (default 10.0.0.100,10.0.0.101: web and udpsvc)
+    --usual-polls N  a host's usual rate is the median of its last N polls judged calm (default 7, about
+                     14 s; 15 before E3)
 
 Protection options:
     --packet-in-cap N  each switch sends the controller at most N packet-ins a second and drops the rest
@@ -33,6 +35,8 @@ from pathlib import Path
 
 from os_ken import cfg
 from os_ken.base.app_manager import AppManager
+
+from controller.mitigation import USUAL_POLLS
 
 APPS = ["controller.app", "controller.telemetry"]
 log = logging.getLogger("controller")
@@ -54,10 +58,13 @@ def main() -> None:
     options.add_argument("--respond", choices=["block", "targeted"])
     options.add_argument("--rise", type=float, default=100.0)
     options.add_argument("--protect", default="10.0.0.100,10.0.0.101")
+    options.add_argument("--usual-polls", type=int, default=USUAL_POLLS)
     options.add_argument("--packet-in-cap", type=float, default=0.0)
     mine, rest = options.parse_known_args()
     if mine.respond and not mine.model:
         raise SystemExit("--respond needs --model: blocks follow the detector's alarms")
+    if mine.usual_polls < 5:
+        raise SystemExit("--usual-polls under 5 can leave a host no usual rate once the last 6 s are left out")
     os.environ["POLL_S"] = str(mine.poll)  # controller/telemetry.py reads these
     os.environ["TELEMETRY_DB"] = mine.db
     if mine.record:
@@ -71,7 +78,8 @@ def main() -> None:
     os.environ.pop("RESPOND", None)
     os.environ["PACKET_IN_CAP"] = str(max(mine.packet_in_cap, 0.0))  # controller/app.py reads it
     if mine.respond:
-        os.environ.update(RESPOND=mine.respond, RISE=str(mine.rise), PROTECT=mine.protect)
+        os.environ.update(RESPOND=mine.respond, RISE=str(mine.rise), PROTECT=mine.protect,
+                          USUAL_POLLS=str(mine.usual_polls))
 
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),

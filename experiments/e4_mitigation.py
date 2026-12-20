@@ -39,6 +39,7 @@ from ml.report import printed_to  # noqa: E402
 from ml.scoring import AFTERMATH_S  # noqa: E402
 
 REQUEST_COLUMNS = ["host", "t", "ok", "latency_ms"]
+FIRST_MEMORY = 15  # the calm polls a host's usual rate came from until E3, before sessions recorded it
 
 
 def runs_in(paths):
@@ -51,13 +52,15 @@ def runs_in(paths):
 
 
 def settings_at(db, when):
-    """The controller's settings in force at a time (its last start before then), or None."""
-    try:
-        row = db.execute(f"SELECT {', '.join(SESSION_COLUMNS)} FROM sessions WHERE time <= ? "
-                         "ORDER BY time DESC LIMIT 1", (when,)).fetchone()
-    except sqlite3.OperationalError:  # a database from before the controller recorded its settings
+    """The controller's settings in force at a time (its last start before then), or None. A setting
+    the database's sessions are older than is None."""
+    have = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}  # none: no sessions table yet
+    columns = [c for c in SESSION_COLUMNS if c in have]
+    if not columns:
         return None
-    return dict(zip(SESSION_COLUMNS, row)) if row else None
+    row = db.execute(f"SELECT {', '.join(columns)} FROM sessions WHERE time <= ? ORDER BY time DESC LIMIT 1",
+                     (when,)).fetchone()
+    return {**dict.fromkeys(SESSION_COLUMNS), **dict(zip(columns, row))} if row else None
 
 
 def arm(settings):
@@ -65,6 +68,8 @@ def arm(settings):
     if settings is None:
         return "unknown"
     done = [settings["respond"]] if settings["respond"] else []
+    if done:  # blocking: and the calm polls a host's usual rate came from, 15 before sessions recorded it
+        done[0] += f", {settings.get('usual_polls') or FIRST_MEMORY:g}-poll memory"
     if settings["packet_in_cap"]:
         done.append(f"cap {settings['packet_in_cap']:g}")
     return (" + ".join(done) or "no defense") + ("" if settings["model"] else ", no detector")

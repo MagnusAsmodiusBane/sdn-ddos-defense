@@ -25,7 +25,7 @@ from os_ken.lib import hub
 from os_ken.ofproto import ofproto_v1_3
 
 from controller import features, packet_in_cap
-from controller.mitigation import Blocker, block_rule, ready, unblock_rule, what
+from controller.mitigation import USUAL_POLLS, Blocker, block_rule, ready, unblock_rule, what
 from controller.store import Store
 
 SUMMARY_EVERY_S = 10
@@ -79,18 +79,21 @@ class Telemetry(app_manager.OSKenApp):
         respond = os.environ.get("RESPOND", "")
         if respond in ("block", "targeted"):
             self.blocker = Blocker(float(os.environ.get("RISE", "100")), os.environ.get("PROTECT", "").split(","),
-                                   targeted=respond == "targeted")
+                                   targeted=respond == "targeted",
+                                   usual_polls=int(os.environ.get("USUAL_POLLS", USUAL_POLLS)))
             self.logger.info("while the alarm is on, blocking %s at its own port any host sending %.0f packets/s or "
-                             "more over its usual rate%s; never %s",
+                             "more over its usual rate (from its last %d calm polls)%s; never %s",
                              "the attack's IPv4 traffic" if self.blocker.targeted else "everything",
-                             self.blocker.rise, ", a window later if only the anomaly score flagged the alarm"
+                             self.blocker.rise, self.blocker.usual_polls,
+                             ", a window later if only the anomaly score flagged the alarm"
                              if self.blocker.targeted else "", ", ".join(sorted(self.blocker.protect)) or "no host")
         self.store.add_session({  # so each run can be matched with the defense it ran under
             "time": time.time(), "poll": self.poll_s, "model": os.environ.get("DETECTOR_MODEL", ""),
             "switch": self.detector.switch if self.detector else 0, "respond": respond if self.blocker else "",
             "rise": self.blocker.rise if self.blocker else 0.0,
             "protect": ",".join(sorted(self.blocker.protect)) if self.blocker else "",
-            "packet_in_cap": float(os.environ.get("PACKET_IN_CAP") or 0)})
+            "packet_in_cap": float(os.environ.get("PACKET_IN_CAP") or 0),
+            "usual_polls": self.blocker.usual_polls if self.blocker else 0})
         hub.spawn(self.poll_loop)
 
     @set_ev_cls(ofp_event.EventOFPStateChange, [MAIN_DISPATCHER, DEAD_DISPATCHER])

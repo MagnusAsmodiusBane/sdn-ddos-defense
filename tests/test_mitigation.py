@@ -4,8 +4,8 @@ import sqlite3
 
 from os_ken.ofproto import ofproto_v1_3, ofproto_v1_3_parser
 
-from controller.mitigation import (BLOCK_COOKIE, BLOCK_PRIORITY, HOLD_S, QUIET_POLLS, RECENT_S, Blocker, Hosts,
-                                   block_rule, ready, unblock_rule, what)
+from controller.mitigation import (BLOCK_COOKIE, BLOCK_PRIORITY, HOLD_S, QUIET_POLLS, RECENT_S, USUAL_POLLS, Blocker,
+                                   Hosts, block_rule, ready, unblock_rule, what)
 from controller.store import ACTION_COLUMNS, Store
 from ml.live_check import blocks, host_ip
 
@@ -82,8 +82,8 @@ def test_polls_during_an_alarm_or_a_block_do_not_count_toward_the_usual_rate():
 
 def test_a_shorter_memory_follows_a_host_that_stepped_up_and_a_flood_flagged_late_alike():
     crowd, flood = hosts((2, 4, "m3", "10.0.0.3")), hosts((3, 2, "m5", "10.0.0.5"))
-    long, short = Blocker(rise=100), Blocker(rise=100, usual_polls=5)
-    for blocker in (long, short):
+    long, short, usual = Blocker(rise=100, usual_polls=15), Blocker(rise=100, usual_polls=5), Blocker(rise=100)
+    for blocker in (long, short, usual):
         polls(blocker, 2, [{4: 3}] * 15 + [{4: 150}] * 8)               # h3 joins a crowd at 30 s, all calm
         polls(blocker, 3, [{2: 5}] * 10 + [{2: 900}] * 4, start=50.0)  # h5 floods from 70 s, judged normal
         polls(blocker, 3, [{2: 900}] * 2, start=78.0, calm=False)      # until 78 s
@@ -91,6 +91,8 @@ def test_a_shorter_memory_follows_a_host_that_stepped_up_and_a_flood_flagged_lat
     assert short.baseline((2, 4), now=46.0) == 150 and short.suspects(crowd, now=46.0) == []
     assert long.baseline((3, 2), now=80.0) == 5 and [s["ip"] for s in long.suspects(flood, now=80.0)] == ["10.0.0.5"]
     assert short.baseline((3, 2), now=80.0) == 900 and short.suspects(flood, now=80.0) == []
+    assert usual.usual_polls == USUAL_POLLS == 7 and usual.suspects(crowd, now=46.0) == []  # spares h3, yet
+    assert [s["ip"] for s in usual.suspects(flood, now=80.0)] == ["10.0.0.5"]  # still holds a flood flagged 8 s in
 
 
 def test_protected_unnamed_blocked_and_unpolled_hosts_are_never_suspects():

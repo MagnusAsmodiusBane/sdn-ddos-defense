@@ -13,7 +13,11 @@ judged the network normal: busy enough to judge, and its last window not
 flagged. Polls during an alarm, or while the host is blocked, tell of the
 attack, not of the host. Until a host has a few such polls it has no usual
 rate, and it isn't blocked: when the traffic has only just started, every host
-that started sending would look as if it rose.
+that started sending would look as if it rose. The usual rate comes from the
+last 7 such polls, about 14 s (--usual-polls). With 15, a client that had joined
+a flash crowd 15 s before still looked quiet, so an attack hidden in the crowd
+got it blocked with the attacker; replayed over dataset v1 (E3), 7 polls spared
+every such client and lost no attack.
 
 A block lasts as long as the host keeps it up: the port still counts what
 arrives, and once the host is back under its usual rate plus --rise for two
@@ -48,7 +52,7 @@ from collections import Counter, deque
 BLOCK_PRIORITY = 30          # above the forwarding rules (10) and the table-miss rule (0)
 BLOCK_COOKIE = 0xB10C        # marks the block rules, so removing one can't touch another rule
 HOLD_S = 300                 # a block's hard timeout: how long it can outlive the controller
-USUAL_POLLS = 15             # a host's usual rate is the median of this many of its last calm polls,
+USUAL_POLLS = 7              # a host's usual rate is the median of this many of its last calm polls,
 MIN_POLLS = 3                # and it needs at least this many of them
 RECENT_S = 6                 # leaving out the last seconds, which an attack not yet flagged may fill
 QUIET_POLLS = 2              # polls in a row back under the rise that lift a block

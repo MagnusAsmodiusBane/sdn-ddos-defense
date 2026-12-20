@@ -164,31 +164,34 @@ def test_a_run_s_replay_tells_whose_hosts_were_blocked_each_attack_s_fate_and_th
 
 def test_the_findings_split_missed_attacks_by_the_alarm_and_compare_memories(capsys):
     syn, icmp = "smoke's syn at 28 s from h5, 900 packets/s", "stealth's icmp at 190 s from h9, h12, 30 packets/s each"
-    attacks = pd.DataFrame([("threshold", 15, "r1", syn, 3.0, True), ("threshold", 15, "r1", icmp, np.nan, False)]
+    usual, other = e3.USUAL_POLLS, 15  # the controller's memory, and one it no longer uses
+    attacks = pd.DataFrame([("threshold", usual, "r1", syn, 3.0, True), ("threshold", usual, "r1", icmp, np.nan, False)]
                            + [(e3.LIVE, memory, r, attack, seconds, alarmed) for memory, r, attack, seconds, alarmed in (
-                               (15, "r1", syn, 4.0, True), (15, "r1", icmp, np.nan, True), (15, "r2", syn, 2.0, True),
-                               (15, "r2", icmp, np.nan, False), (15, "r3", syn, 1.0, True), (15, "r3", icmp, 5.0, True),
-                               (5, "r1", syn, np.nan, True), (5, "r1", icmp, 6.0, True), (5, "r2", syn, 2.0, True),
-                               (5, "r2", icmp, np.nan, False), (5, "r3", syn, 1.0, True), (5, "r3", icmp, 5.0, True))],
+                               (usual, "r1", syn, 4.0, True), (usual, "r1", icmp, np.nan, True),
+                               (usual, "r2", syn, 2.0, True), (usual, "r2", icmp, np.nan, False),
+                               (usual, "r3", syn, 1.0, True), (usual, "r3", icmp, 5.0, True),
+                               (other, "r1", syn, np.nan, True), (other, "r1", icmp, 6.0, True),
+                               (other, "r2", syn, 2.0, True), (other, "r2", icmp, np.nan, False),
+                               (other, "r3", syn, 1.0, True), (other, "r3", icmp, 5.0, True))],
                            columns=e3.ATTACK_COLUMNS)
-    now = attacks[attacks["memory"] == 15]
+    now = attacks[attacks["memory"] == usual]
     assert e3.missed(now).values.tolist() == [["threshold", 0, 1], [e3.LIVE, 1, 1]]
     assert e3.misses_of(now, e3.LIVE) == [(icmp, 2, 3, 1)]  # missed in r1 with the alarm on, and in r2
-    assert e3.memory_changes(attacks) == [(5, "lost", syn, 1), (5, "gained", icmp, 1)]
-    blocks = pd.DataFrame([{"detector": e3.LIVE, "memory": 15, "who": "bystander", "during": "flash crowd"},
-                           {"detector": e3.LIVE, "memory": 5, "who": "bystander", "during": "an attack"},
-                           {"detector": e3.LIVE, "memory": 5, "who": "attacker", "during": "an attack"}],
+    assert e3.memory_changes(attacks) == [(other, "lost", syn, 1), (other, "gained", icmp, 1)]
+    blocks = pd.DataFrame([{"detector": e3.LIVE, "memory": usual, "who": "bystander", "during": "flash crowd"},
+                           {"detector": e3.LIVE, "memory": other, "who": "bystander", "during": "an attack"},
+                           {"detector": e3.LIVE, "memory": other, "who": "attacker", "during": "an attack"}],
                           columns=e3.BLOCK_COLUMNS)
     e3.print_findings(blocks, attacks, {"threshold": (1, 10), e3.LIVE: (0, 10)}, runs=3)
     said = [line.split() for line in capsys.readouterr().out.splitlines()]
     assert ["threshold", "1", "of", "2", "3.0", "0.00", "0.00", "0.00", "0.00", "10%"] in said
     assert ["online", "+", "anomaly,", "v2", "wait", "4", "of", "6", "3.0", "0.00", "0.33", "0.00", "0.00", "0%"] in said
     assert ["threshold", "0", "1"] in said and ["online", "+", "anomaly,", "v2", "wait", "1", "1"] in said
-    assert ["15", "calm", "polls", "(as", "now)", "4", "of", "6", "3.0", "0.00", "0.33", "0.00", "0.00"] in said
-    assert ["5", "calm", "polls", "4", "of", "6", "3.5", "0.00", "0.00", "0.00", "0.33"] in said
+    assert ["7", "calm", "polls", "(as", "now)", "4", "of", "6", "3.0", "0.00", "0.33", "0.00", "0.00"] in said
+    assert ["15", "calm", "polls", "4", "of", "6", "3.5", "0.00", "0.00", "0.00", "0.33"] in said
     out = "\n".join(" ".join(words) for words in said)
     assert f"{icmp}: in 2 of 3 runs, with the alarm on in 1 of them" in out
-    assert f"5 calm polls: lost {syn}, in 1 run" in out and f"5 calm polls: gained {icmp}, in 1 run" in out
+    assert f"15 calm polls: lost {syn}, in 1 run" in out and f"15 calm polls: gained {icmp}, in 1 run" in out
     e3.print_findings(blocks, now.assign(seconds=1.0), {}, runs=3)
     out = capsys.readouterr().out
     assert "never got blocked:\n  none\n" in out and "  none: every memory blocked the same attacks" in out
