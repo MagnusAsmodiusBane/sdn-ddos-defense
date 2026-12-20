@@ -10,7 +10,9 @@ them from SQLite, then:
     the one the experiments scored;
   - scores the alarms against the run's labels, as the experiments do: each
     attack's share of windows caught and how soon the alarm came, then the
-    alarms with no attack going on.
+    alarms with no attack going on;
+  - lists the hosts it blocked, if it ran with --respond block: when each block
+    went on and came off, and whether the host was attacking at the time.
 """
 import argparse
 import sqlite3
@@ -22,13 +24,40 @@ import pandas as pd
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-from controller.store import DETECTION_COLUMNS  # noqa: E402
+from controller.store import ACTION_COLUMNS, DETECTION_COLUMNS  # noqa: E402
 from ml.dataset import load_run  # noqa: E402
 from ml.detectors import model_inputs  # noqa: E402
-from ml.scoring import alarms, attack_by_attack, attacks, window_kinds  # noqa: E402
+from ml.scoring import AFTERMATH_S, alarms, attack_by_attack, attacks, window_kinds  # noqa: E402
 from ml.train import load_model  # noqa: E402
 
 NAMES = {"calm": "calm", "crowd": "flash crowd", "aftermath": "the 10 s after an attack"}
+LATE_S = 30  # blocks are looked for until this long after the run ends
+
+
+def host_ip(name):
+    """A lab host's IP address, as topology/lab.py numbers them: h5 is 10.0.0.5, web .100, udpsvc .101."""
+    return "10.0.0." + {"web": "100", "udpsvc": "101"}.get(name, name.removeprefix("h"))
+
+
+def blocks(db, start, end, scenario):
+    """The blocks put on during a run (seconds from its start to end, plus LATE_S), each with
+    when it came off (NaN if it didn't before the network stopped) and who the host was then:
+    the attack it was part of, ongoing or ended under AFTERMATH_S ago, or "bystander"."""
+    query = f"SELECT {', '.join(ACTION_COLUMNS)} FROM actions WHERE time >= ? AND time <= ? ORDER BY time"
+    try:
+        found = pd.DataFrame(db.execute(query, (start, start + end + LATE_S)).fetchall(), columns=ACTION_COLUMNS)
+    except sqlite3.OperationalError:  # a database from before blocking: no such table
+        return pd.DataFrame(columns=[*ACTION_COLUMNS, "at", "lifted", "who"])
+    found["at"] = found["time"] - start
+    attackers = [(host_ip(h), e) for e in scenario.get("events") or [] if "attack" in e for h in e["from"]]
+    rows = []
+    for i, b in found[found["action"] == "block"].iterrows():
+        later = found[(found.index > i) & (found["action"] == "unblock") & (found["dpid"] == b["dpid"])
+                      & (found["port"] == b["port"])]
+        who = next((f"attacker: {e['attack']} {e['start']}-{e['end']}" for ip, e in attackers
+                    if ip == b["ip"] and e["start"] <= b["at"] <= e["end"] + AFTERMATH_S), "bystander")
+        rows.append({**b, "lifted": later["at"].iloc[0] if len(later) else np.nan, "who": who})
+    return pd.DataFrame(rows, columns=[*ACTION_COLUMNS, "at", "lifted", "who"])
 
 
 def with_verdicts(db, rows):
@@ -112,6 +141,21 @@ def check_run(run, db, detector, quietest):
     print("\nAlarms with no attack going on, in windows: " + ", ".join(counts))
     for span in false_alarm_spans(windows, alarm):
         print(f"  {span['start']:.0f}-{span['end']:.0f} s, during " + " and ".join(NAMES[k] for k in sorted(span["kinds"])))
+
+    start = rows["time"].iloc[0] - rows["t"].iloc[0]
+    found = blocks(db, start, scenario["duration"], scenario)
+    if found.empty:
+        print("\nNo blocks.")
+        return
+    print(f"\n{'blocked at':>10}  {'host':<12}{'where':<13}{'packets/s':>10}{'usual':>7}{'lifted at':>11}  who")
+    for b in found.itertuples():
+        lifted = "-" if np.isnan(b.lifted) else f"{b.lifted:.1f} s"
+        print(f"{b.at:>8.1f} s  {b.ip:<12}{f's{b.dpid:.0f} port {b.port:.0f}':<13}{b.rate:>10.0f}{b.baseline:>7.0f}"
+              f"{lifted:>11}  {b.who}")
+    bystanders = int((found["who"] == "bystander").sum())
+    print(f"{len(found)} block{'s' if len(found) > 1 else ''}: {len(found) - bystanders} of attackers, "
+          f"{bystanders} of bystanders." + (" A block with no lift time was still on when the network stopped."
+                                            if found["lifted"].isna().any() else ""))
 
 
 def main():

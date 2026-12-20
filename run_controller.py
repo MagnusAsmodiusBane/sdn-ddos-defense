@@ -12,6 +12,11 @@ Telemetry options (any others go to os-ken):
 Detection options:
     --model PATH     judge each poll of one switch live with this detector, made by ml/train.py
     --detect-switch N  the switch it judges (default 1, the core)
+
+Response options (need --model):
+    --respond block  while the alarm is on, block the hosts behind it at their own port
+    --rise N         a host is behind the alarm if it sends N packets/s or more over its usual rate (default 100)
+    --protect IPS    hosts never blocked, comma-separated (default 10.0.0.100,10.0.0.101: web and udpsvc)
 """
 import argparse
 import logging
@@ -39,7 +44,12 @@ def main() -> None:
     options.add_argument("--record")
     options.add_argument("--model")
     options.add_argument("--detect-switch", type=int, default=1)
+    options.add_argument("--respond", choices=["block"])
+    options.add_argument("--rise", type=float, default=100.0)
+    options.add_argument("--protect", default="10.0.0.100,10.0.0.101")
     mine, rest = options.parse_known_args()
+    if mine.respond and not mine.model:
+        raise SystemExit("--respond needs --model: blocks follow the detector's alarms")
     os.environ["POLL_S"] = str(mine.poll)  # controller/telemetry.py reads these
     os.environ["TELEMETRY_DB"] = mine.db
     if mine.record:
@@ -50,6 +60,9 @@ def main() -> None:
             raise SystemExit(f"No model at {mine.model}. Train one with: uv run python ml/train.py data/datasets/v1")
         os.environ["DETECTOR_MODEL"] = mine.model
         os.environ["DETECT_SWITCH"] = str(mine.detect_switch)
+    os.environ.pop("RESPOND", None)
+    if mine.respond:
+        os.environ.update(RESPOND=mine.respond, RISE=str(mine.rise), PROTECT=mine.protect)
 
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),

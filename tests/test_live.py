@@ -100,6 +100,18 @@ def test_the_controller_starts_afresh_when_its_switch_comes_and_goes(model, calm
     assert messages[1:] == ["alarm at s1 over after 3 s: s1 disconnected"]
 
 
+def test_the_network_is_calm_after_a_window_judged_and_not_flagged(model, calm_and_flood):
+    calm, flood = calm_and_flood
+    live = LiveDetector(model[0], switch=1)
+    states = [live.calm]
+    for i, row in enumerate([calm, flood, calm, {**calm, "pkts_per_s": 0.0}, calm, {**flood, "dpid": 2}]):
+        live.judge({**row, "time": 100.0 + 2 * i})
+        states.append(live.calm)
+    live.start_afresh("s1 disconnected", 113.0)
+    # none judged yet, calm, flagged, calm, too quiet to judge, calm, s2's window (not s1's), s1 gone
+    assert states + [live.calm] == [False, True, False, True, False, True, True, False]
+
+
 def test_a_model_saved_without_its_quietest_window_judges_every_window(model, calm_and_flood, tmp_path):
     detector, about = load_model(model[0])
     path = tmp_path / "older.pkl"

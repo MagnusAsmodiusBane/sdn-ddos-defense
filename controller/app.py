@@ -7,12 +7,18 @@
   destination MAC). Matching the EtherType stops an ARP rule from also
   catching IPv4 packets between the same two hosts.
 - Forwarding rules disappear after 10 idle seconds.
+- A switch that connects starts from an empty table: one reconnecting to a
+  restarted controller keeps rules this controller knows nothing about.
+- Phase 5: it also notes where each host joins the network and its IP address,
+  for blocking (controller/mitigation.py).
 """
 from os_ken.base import app_manager
 from os_ken.controller import ofp_event
 from os_ken.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, set_ev_cls
-from os_ken.lib.packet import ether_types, ethernet, ipv4
+from os_ken.lib.packet import arp, ether_types, ethernet, ipv4
 from os_ken.ofproto import ofproto_v1_3
+
+from controller.mitigation import Hosts
 
 PRIORITY_TABLE_MISS = 0
 PRIORITY_FORWARD = 10
@@ -26,11 +32,16 @@ class LearningSwitch(app_manager.OSKenApp):
         super().__init__(*args, **kwargs)
         self.mac_to_port: dict[int, dict[str, int]] = {}
         self.errors: dict[tuple[int, int], int] = {}
+        self.hosts = Hosts()
 
     @set_ev_cls(ofp_event.EventOFPSwitchFeatures, CONFIG_DISPATCHER)
     def on_switch_features(self, ev):
         dp = ev.msg.datapath
         parser, ofp = dp.ofproto_parser, dp.ofproto
+        self.hosts.forget(dp.id)
+        # Empty the table, so each host's first packet comes to the controller from its own switch.
+        dp.send_msg(parser.OFPFlowMod(datapath=dp, table_id=ofp.OFPTT_ALL, command=ofp.OFPFC_DELETE,
+                                      out_port=ofp.OFPP_ANY, out_group=ofp.OFPG_ANY, match=parser.OFPMatch()))
         # Table-miss rule: send the whole packet to the controller.
         actions = [parser.OFPActionOutput(ofp.OFPP_CONTROLLER, ofp.OFPCML_NO_BUFFER)]
         self.add_flow(dp, PRIORITY_TABLE_MISS, parser.OFPMatch(), actions, idle_timeout=0)
@@ -49,10 +60,12 @@ class LearningSwitch(app_manager.OSKenApp):
         try:
             eth, _, rest = ethernet.ethernet.parser(msg.data)
             ip = ipv4.ipv4.parser(rest)[0] if eth.ethertype == ether_types.ETH_TYPE_IP else None
+            sender = arp.arp.parser(rest)[0].src_ip if eth.ethertype == ether_types.ETH_TYPE_ARP else None
         except Exception:  # too short or too broken to read
             return
         if eth.ethertype == ether_types.ETH_TYPE_LLDP:
             return
+        self.hosts.saw(dp.id, in_port, eth.src, sender)
 
         # Learn where the sender lives, then look up the receiver.
         ports = self.mac_to_port.setdefault(dp.id, {})

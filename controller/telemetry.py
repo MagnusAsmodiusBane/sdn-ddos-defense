@@ -4,7 +4,9 @@ Every few seconds (--poll, 2 by default) the controller asks each switch for
 its flow statistics and port statistics. When both replies are in, the
 features of the time since the previous poll go to SQLite (store.py), one row
 per switch. Every 10 s a summary line shows that telemetry is running. With a
-detector (--model), each row of one switch is also judged live (detection.py).
+detector (--model), each row of one switch is also judged live (detection.py),
+and with --respond block, the hosts behind an alarm are blocked where they join
+the network (mitigation.py).
 
 This app doesn't listen for packet-ins: each switch's table-miss rule already
 counts them. An app that listens is handed every packet-in, and when it is busy
@@ -23,6 +25,7 @@ from os_ken.lib import hub
 from os_ken.ofproto import ofproto_v1_3
 
 from controller import features
+from controller.mitigation import Blocker, block_rule, unblock_rule
 from controller.store import Store
 
 SUMMARY_EVERY_S = 10
@@ -70,6 +73,12 @@ class Telemetry(app_manager.OSKenApp):
                 self.logger.warning("%s doesn't say how quiet its training windows got, so idle windows get judged "
                                     "too. Train it again: uv run python ml/train.py data/datasets/%s",
                                     path, about["dataset"])
+        self.blocker = None
+        if os.environ.get("RESPOND") == "block":
+            self.blocker = Blocker(float(os.environ.get("RISE", "100")), os.environ.get("PROTECT", "").split(","))
+            self.logger.info("while the alarm is on, blocking at its own port any host sending %.0f packets/s or "
+                             "more over its usual rate; never %s", self.blocker.rise,
+                             ", ".join(sorted(self.blocker.protect)) or "no host")
         hub.spawn(self.poll_loop)
 
     @set_ev_cls(ofp_event.EventOFPStateChange, [MAIN_DISPATCHER, DEAD_DISPATCHER])
@@ -85,9 +94,12 @@ class Telemetry(app_manager.OSKenApp):
             # A switch that (re)connects starts its counters from zero.
             for table in (self.pending, self.previous, self.latest):
                 table.pop(dp.id, None)
+        what = "connected" if ev.state == MAIN_DISPATCHER else "disconnected"
         if self.detector and dp.id == self.detector.switch:
-            what = "connected" if ev.state == MAIN_DISPATCHER else "disconnected"
             self.detector.start_afresh(f"s{dp.id} {what}", time.time())
+        if self.blocker:
+            for block in self.blocker.forget(dp.id):
+                self.logger.warning("block on %s at s%d port %d gone: s%d %s", block["ip"], *block["key"], dp.id, what)
 
     def poll_loop(self):
         wall, cpu = time.time(), time.process_time()
@@ -157,13 +169,48 @@ class Telemetry(app_manager.OSKenApp):
         row = features.compute(prev, snapshot)
         row.update(time=snapshot["time"], dpid=snapshot["dpid"],
                    interval=snapshot["time"] - prev["time"], controller_cpu=self.cpu)
+        port_rates = features.port_rates(prev, snapshot)
         ports = [{"time": snapshot["time"], "dpid": snapshot["dpid"], "port": port, **rates}
-                 for port, rates in features.port_rates(prev, snapshot).items()]
+                 for port, rates in port_rates.items()]
         self.store.add(row, ports)
-        if self.detector and (verdict := self.detector.judge(row)):
+        verdict = self.detector.judge(row) if self.detector else None
+        if verdict:
             self.store.add_detection(verdict)
+        if self.blocker:
+            self.respond(snapshot["dpid"], snapshot["time"], port_rates, verdict)
         with self.lock:
             self.latest[snapshot["dpid"]] = row
+
+    def respond(self, dpid, now, port_rates, verdict):
+        """Lift the blocks whose hosts have gone quiet; while the alarm is on, block the hosts behind it."""
+        for block, rate in self.blocker.observe(dpid, now, port_rates, self.detector.calm):
+            self.send_rule(block["key"], unblock_rule)
+            self.note(now, block, "unblock", rate)
+            self.logger.warning("unblocked %s at s%d port %d after %.0f s: %.0f packets/s now", block["ip"],
+                                *block["key"], now - block["since"], rate)
+        if not (verdict and verdict["alarm"]):
+            return
+        switch = app_manager.lookup_service_brick("LearningSwitch")
+        for suspect in self.blocker.suspects(switch.hosts, now, self.poll_s) if switch else []:
+            if self.send_rule(suspect["key"], block_rule):
+                self.blocker.block(suspect, now)
+                self.note(now, suspect, "block", suspect["rate"])
+                self.logger.warning("BLOCK %s at s%d port %d: %.0f packets/s, up from %.0f", suspect["ip"],
+                                    *suspect["key"], suspect["rate"], suspect["baseline"])
+
+    def send_rule(self, key, make):
+        dpid, port = key
+        with self.lock:
+            dp = self.datapaths.get(dpid)
+        if dp is None:
+            return False
+        dp.send_msg(make(dp, port))
+        return True
+
+    def note(self, now, host, action, rate):
+        dpid, port = host["key"]
+        self.store.add_action({"time": now, "dpid": dpid, "port": port, "mac": host["mac"], "ip": host["ip"],
+                               "action": action, "rate": rate, "baseline": host["baseline"]})
 
     def log_summary(self):
         with self.lock:
@@ -177,5 +224,7 @@ class Telemetry(app_manager.OSKenApp):
         alarm = ""
         if self.detector and self.detector.alarm_since is not None:
             alarm = f" | ALARM at s{self.detector.switch} for {time.time() - self.detector.alarm_since:.0f} s"
+        if self.blocker and self.blocker.blocked:
+            alarm += " | blocking " + ", ".join(sorted(block["ip"] for block in self.blocker.blocked.values()))
         self.logger.info("%d rules (%.1f new/s), %.0f packet-ins/s, CPU %.0f%% | packets/s: %s%s",
                          rules, new, packet_ins, 100 * self.cpu, rates, alarm)

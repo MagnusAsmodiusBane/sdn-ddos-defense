@@ -33,6 +33,7 @@ class LiveDetector:
         self.log = log or logging.getLogger("Detection")
         self.flagged = False      # whether the switch's previous window was flagged
         self.alarm_since = None   # when the alarm going on started, or None
+        self.calm = False         # whether the switch's last window was judged and not flagged
 
     def judge(self, row):
         """A verdict on a feature row from telemetry.py, as a dict with DETECTION_COLUMNS, or
@@ -43,7 +44,7 @@ class LiveDetector:
             self.start_afresh("too little traffic to judge", row["time"])
             return None
         flag, proba, score = self.detector.flag_one(window_inputs(row))
-        alarm, self.flagged = flag and self.flagged, flag
+        alarm, self.flagged, self.calm = flag and self.flagged, flag, not flag
         if alarm and self.alarm_since is None:
             self.alarm_since = row["time"]
             self.log.warning("ALARM at s%d: attack suspected (forest %.2f, anomaly score %.2f, cutoff %.2f)",
@@ -60,4 +61,4 @@ class LiveDetector:
         alarm going on, saying why."""
         if self.alarm_since is not None:
             self.log.warning("alarm at s%d over after %.0f s: %s", self.switch, now - self.alarm_since, why)
-        self.flagged, self.alarm_since = False, None
+        self.flagged, self.alarm_since, self.calm = False, None, False
