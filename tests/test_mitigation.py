@@ -1,9 +1,11 @@
 """Tests for blocking at the entry port (controller/mitigation.py), the blocks' record in SQLite
 (controller/store.py) and the live check's list of blocks (ml/live_check.py)."""
+import sqlite3
+
 from os_ken.ofproto import ofproto_v1_3, ofproto_v1_3_parser
 
 from controller.mitigation import (BLOCK_COOKIE, BLOCK_PRIORITY, HOLD_S, QUIET_POLLS, RECENT_S, Blocker, Hosts,
-                                   block_rule, unblock_rule)
+                                   block_rule, ready, unblock_rule, what)
 from controller.store import ACTION_COLUMNS, Store
 from ml.live_check import blocks, host_ip
 
@@ -136,26 +138,110 @@ def built(msg):
     return msg
 
 
+def a_block(targeted, target=None):
+    blocker = Blocker(rise=100, targeted=targeted)
+    return blocker.block({"key": (3, 2), "mac": "m5", "ip": "10.0.0.5", "rate": 950, "baseline": 5}, 10.0, target)
+
+
 def test_a_block_rule_drops_everything_on_the_port_and_times_out():
-    rule = built(block_rule(Datapath(), 2))
+    rule = built(block_rule(Datapath(), a_block(targeted=False, target=(17, "10.0.0.101"))))
     assert rule.command == ofproto_v1_3.OFPFC_ADD and rule.priority == BLOCK_PRIORITY and rule.instructions == []
-    assert dict(rule.match.items()) == {"in_port": 2}
+    assert dict(rule.match.items()) == {"in_port": 2}  # block v1 ignores a target: the whole port
+    assert a_block(targeted=False, target=(17, "10.0.0.101"))["target"] is None
     assert rule.cookie == BLOCK_COOKIE and rule.hard_timeout == HOLD_S and rule.idle_timeout == 0
 
 
+def test_a_targeted_block_drops_only_the_attack_s_ipv4_traffic():
+    rule = built(block_rule(Datapath(), a_block(targeted=True, target=(17, "10.0.0.101"))))
+    assert dict(rule.match.items()) == {"in_port": 2, "eth_type": 0x0800, "ip_proto": 17, "ipv4_dst": "10.0.0.101"}
+    untold = built(block_rule(Datapath(), a_block(targeted=True)))
+    assert dict(untold.match.items()) == {"in_port": 2, "eth_type": 0x0800}  # all its IPv4, but never its ARP
+    assert [what(a_block(False)), what(a_block(True)), what(a_block(True, (17, "10.0.0.101"))),
+            what(a_block(True, (1, "10.0.0.100"))), what(a_block(True, (47, "10.0.0.100")))] == [
+        "everything", "ipv4", "udp to 10.0.0.101", "icmp to 10.0.0.100", "protocol 47 to 10.0.0.100"]
+
+
 def test_lifting_a_block_removes_only_that_rule():
-    rule = built(unblock_rule(Datapath(), 2))
+    rule = built(unblock_rule(Datapath(), a_block(targeted=False)))
     assert rule.command == ofproto_v1_3.OFPFC_DELETE_STRICT and rule.priority == BLOCK_PRIORITY
     assert dict(rule.match.items()) == {"in_port": 2} and rule.cookie == BLOCK_COOKIE
     assert rule.cookie_mask == 2 ** 64 - 1
+    targeted = built(unblock_rule(Datapath(), a_block(targeted=True, target=(6, "10.0.0.100"))))
+    assert dict(targeted.match.items()) == {"in_port": 2, "eth_type": 0x0800, "ip_proto": 6, "ipv4_dst": "10.0.0.100"}
+
+
+def suspect_on(blocker, ip="10.0.0.1", rate=600.0, baseline=20.0):
+    return {"key": (2, 2), "mac": "m1", "ip": ip, "rate": rate, "baseline": baseline}
+
+
+def lab_hosts():
+    return hosts((2, 2, "m1", "10.0.0.1"), (2, 3, "m2", "10.0.0.2"), (5, 2, "web", "10.0.0.100"))
+
+
+def test_a_flood_from_the_host_s_own_address_is_its_busiest_flow():
+    blocker = Blocker(targeted=True)
+    blocker.observe_flows(2, {("10.0.0.1", "10.0.0.100", 6): 20.0,     # its web requests
+                              ("10.0.0.1", "10.0.0.101", 17): 560.0,   # its flood
+                              ("10.0.0.2", "10.0.0.101", 17): 900.0})  # another host's
+    assert blocker.target(suspect_on(blocker), lab_hosts(), now=50.0) == (17, "10.0.0.101")
+
+
+def test_a_flood_from_fake_addresses_shows_in_the_flows_its_port_started():
+    blocker, known = Blocker(targeted=True), lab_hosts()
+    for i in range(30):  # every spoofed packet the cap let through started a new flow on port 2
+        known.start(2, 2, 48.5 + i / 20, "10.0.0.100", 1)
+    known.start(2, 3, 49.0, "10.0.0.101", 17)  # another port's
+    for _ in range(40):
+        known.start(2, 2, 40.0, "10.0.0.101", 17)  # this port, but too long ago
+    blocker.observe_flows(2, {("10.0.0.1", "10.0.0.100", 6): 20.0})  # its own flows carry too little of the rise
+    assert blocker.target(suspect_on(blocker, rate=300), known, now=50.0) == (1, "10.0.0.100")
+
+
+def test_a_flood_from_one_fake_address_shows_in_the_rules_of_unknown_sources():
+    blocker = Blocker(targeted=True)
+    blocker.observe_flows(2, {("10.0.0.250", "10.0.0.100", 6): 950.0, ("10.0.0.2", "10.0.0.100", 6): 30.0})
+    assert blocker.target(suspect_on(blocker, rate=950, baseline=0), lab_hosts(), now=50.0) == (6, "10.0.0.100")
+    blocker.observe_flows(2, {("10.0.0.250", "10.0.0.100", 6): 300.0,  # under half its rise: no answer
+                              ("10.0.0.2", "10.0.0.100", 6): 900.0})   # a known host's traffic is no fake source
+    assert blocker.target(suspect_on(blocker, rate=950, baseline=0), lab_hosts(), now=50.0) is None
+    assert Blocker(targeted=True).target(suspect_on(blocker), lab_hosts(), now=50.0) is None  # nothing seen
+
+
+def test_a_switch_that_goes_takes_the_flows_its_ports_started():
+    known = lab_hosts()
+    known.start(2, 2, 1.0, "10.0.0.100", 1)
+    known.start(5, 2, 1.0, "10.0.0.1", 6)
+    known.forget(2)
+    assert list(known.started) == [(5, 2)]
+
+
+def test_blocks_wait_a_window_when_only_the_anomaly_score_flagged_the_alarm():
+    first = {"time": 290.0, "forest_proba": 0.02}
+    assert not ready(first, alarm_since=290.0, targeted=True)  # the flash crowd's alarm in E4
+    assert ready({**first, "time": 292.0}, alarm_since=290.0, targeted=True)  # it lasted: block now
+    assert ready({"time": 84.0, "forest_proba": 0.77}, alarm_since=84.0, targeted=True)  # a known attack
+    assert ready(first, alarm_since=290.0, targeted=False)  # block v1 never waits
 
 
 def test_the_store_keeps_blocks_with_their_host_s_addresses(tmp_path):
     store = Store(tmp_path / "telemetry.sqlite")
     action = {"time": 5.0, "dpid": 3, "port": 2, "mac": "00:00:00:00:00:05", "ip": "10.0.0.5", "action": "block",
-              "rate": 950.0, "baseline": 5.0}
+              "rate": 950.0, "baseline": 5.0, "what": "udp to 10.0.0.101"}
     store.add_action(action)
     assert store.db.execute("SELECT * FROM actions").fetchall() == [tuple(action[c] for c in ACTION_COLUMNS)]
+
+
+def test_an_actions_table_from_before_gets_the_what_column(tmp_path):
+    path = tmp_path / "telemetry.sqlite"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE actions (time REAL, dpid REAL, port REAL, mac TEXT, ip TEXT, action TEXT, rate REAL, "
+               "baseline REAL)")
+    db.execute("INSERT INTO actions VALUES (1005.0, 3, 2, 'm5', '10.0.0.5', 'block', 950, 0)")
+    db.commit()
+    store = Store(path)
+    assert [row[1] for row in store.db.execute("PRAGMA table_info(actions)")] == ACTION_COLUMNS
+    found = blocks(store.db, 1000.0, 120, {"events": [{"start": 0, "end": 10, "attack": "syn", "from": ["h5"]}]})
+    assert found["what"].tolist() == ["everything"]  # block v1 took the whole port
 
 
 def test_lab_host_names_give_their_addresses():
@@ -171,7 +257,7 @@ def test_the_check_pairs_each_block_with_its_lift_and_says_who_was_blocked(tmp_p
                                        (103.0, 4, 2, "10.0.0.9", "block"), (112.0, 4, 5, "10.0.0.12", "block"),
                                        (260.0, 4, 3, "10.0.0.10", "block")):
         store.add_action({"time": start + at, "dpid": dpid, "port": port, "mac": "m", "ip": ip, "action": action,
-                          "rate": 900.0, "baseline": 0.0})
+                          "rate": 900.0, "baseline": 0.0, "what": "udp to 10.0.0.101" if ip == "10.0.0.12" else "ipv4"})
     scenario = {"events": [{"start": 20, "end": 40, "attack": "syn", "from": ["h5"]},
                            {"start": 75, "end": 90, "flash_crowd": {"hosts": ["h1"]}},
                            {"start": 100, "end": 110, "attack": "icmp", "from": ["h9", "h12"]}]}
@@ -181,3 +267,4 @@ def test_the_check_pairs_each_block_with_its_lift_and_says_who_was_blocked(tmp_p
     assert found["lifted"].isna().tolist() == [False, False, True, True]  # still on when the network stopped
     assert found["who"].tolist() == ["bystander", "attacker: syn 20-40", "attacker: icmp 100-110",
                                      "attacker: icmp 100-110"]  # 2 s into the attack's aftermath
+    assert found["what"].tolist() == ["ipv4", "ipv4", "ipv4", "udp to 10.0.0.101"]

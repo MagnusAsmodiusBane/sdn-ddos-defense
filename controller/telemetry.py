@@ -5,8 +5,8 @@ its flow statistics and port statistics. When both replies are in, the
 features of the time since the previous poll go to SQLite (store.py), one row
 per switch. Every 10 s a summary line shows that telemetry is running. With a
 detector (--model), each row of one switch is also judged live (detection.py),
-and with --respond block, the hosts behind an alarm are blocked where they join
-the network (mitigation.py).
+and with --respond block or targeted, the hosts behind an alarm are blocked where
+they join the network (mitigation.py).
 
 This app doesn't listen for packet-ins: each switch's table-miss rule already
 counts them. An app that listens is handed every packet-in, and when it is busy
@@ -25,7 +25,7 @@ from os_ken.lib import hub
 from os_ken.ofproto import ofproto_v1_3
 
 from controller import features, packet_in_cap
-from controller.mitigation import Blocker, block_rule, unblock_rule
+from controller.mitigation import Blocker, block_rule, ready, unblock_rule, what
 from controller.store import Store
 
 SUMMARY_EVERY_S = 10
@@ -76,14 +76,18 @@ class Telemetry(app_manager.OSKenApp):
                                     "too. Train it again: uv run python ml/train.py data/datasets/%s",
                                     path, about["dataset"])
         self.blocker = None
-        if os.environ.get("RESPOND") == "block":
-            self.blocker = Blocker(float(os.environ.get("RISE", "100")), os.environ.get("PROTECT", "").split(","))
-            self.logger.info("while the alarm is on, blocking at its own port any host sending %.0f packets/s or "
-                             "more over its usual rate; never %s", self.blocker.rise,
-                             ", ".join(sorted(self.blocker.protect)) or "no host")
+        respond = os.environ.get("RESPOND", "")
+        if respond in ("block", "targeted"):
+            self.blocker = Blocker(float(os.environ.get("RISE", "100")), os.environ.get("PROTECT", "").split(","),
+                                   targeted=respond == "targeted")
+            self.logger.info("while the alarm is on, blocking %s at its own port any host sending %.0f packets/s or "
+                             "more over its usual rate%s; never %s",
+                             "the attack's IPv4 traffic" if self.blocker.targeted else "everything",
+                             self.blocker.rise, ", a window later if only the anomaly score flagged the alarm"
+                             if self.blocker.targeted else "", ", ".join(sorted(self.blocker.protect)) or "no host")
         self.store.add_session({  # so each run can be matched with the defense it ran under
             "time": time.time(), "poll": self.poll_s, "model": os.environ.get("DETECTOR_MODEL", ""),
-            "switch": self.detector.switch if self.detector else 0, "respond": "block" if self.blocker else "",
+            "switch": self.detector.switch if self.detector else 0, "respond": respond if self.blocker else "",
             "rise": self.blocker.rise if self.blocker else 0.0,
             "protect": ",".join(sorted(self.blocker.protect)) if self.blocker else "",
             "packet_in_cap": float(os.environ.get("PACKET_IN_CAP") or 0)})
@@ -195,6 +199,9 @@ class Telemetry(app_manager.OSKenApp):
         if verdict:
             self.store.add_detection(verdict)
         if self.blocker:
+            if self.blocker.targeted:  # what each switch's IPv4 rules carried, for telling what a flood is
+                window, _ = features.flow_packets(prev, snapshot)
+                self.blocker.observe_flows(snapshot["dpid"], {k: n / row["interval"] for k, n in window.items()})
             self.respond(snapshot["dpid"], snapshot["time"], port_rates, verdict)
         with self.lock:
             self.latest[snapshot["dpid"]] = row
@@ -202,33 +209,39 @@ class Telemetry(app_manager.OSKenApp):
     def respond(self, dpid, now, port_rates, verdict):
         """Lift the blocks whose hosts have gone quiet; while the alarm is on, block the hosts behind it."""
         for block, rate in self.blocker.observe(dpid, now, port_rates, self.detector.calm):
-            self.send_rule(block["key"], unblock_rule)
+            self.send_rule(block, unblock_rule)
             self.note(now, block, "unblock", rate)
             self.logger.warning("unblocked %s at s%d port %d after %.0f s: %.0f packets/s now", block["ip"],
                                 *block["key"], now - block["since"], rate)
         if not (verdict and verdict["alarm"]):
             return
+        if not ready(verdict, self.detector.alarm_since, self.blocker.targeted):
+            self.logger.info("the alarm's first window was flagged by the anomaly score alone: blocking waits for "
+                             "the next one")
+            return
         switch = app_manager.lookup_service_brick("LearningSwitch")
         for suspect in self.blocker.suspects(switch.hosts, now, self.poll_s) if switch else []:
-            if self.send_rule(suspect["key"], block_rule):
-                self.blocker.block(suspect, now)
-                self.note(now, suspect, "block", suspect["rate"])
-                self.logger.warning("BLOCK %s at s%d port %d: %.0f packets/s, up from %.0f", suspect["ip"],
-                                    *suspect["key"], suspect["rate"], suspect["baseline"])
+            target = self.blocker.target(suspect, switch.hosts, now, self.poll_s) if self.blocker.targeted else None
+            block = self.blocker.block(suspect, now, target)
+            if not self.send_rule(block, block_rule):
+                del self.blocker.blocked[block["key"]]  # its switch has gone
+                continue
+            self.note(now, block, "block", block["rate"])
+            self.logger.warning("BLOCK %s at s%d port %d, %s: %.0f packets/s, up from %.0f", block["ip"],
+                                *block["key"], what(block), block["rate"], block["baseline"])
 
-    def send_rule(self, key, make):
-        dpid, port = key
+    def send_rule(self, block, make):
         with self.lock:
-            dp = self.datapaths.get(dpid)
+            dp = self.datapaths.get(block["key"][0])
         if dp is None:
             return False
-        dp.send_msg(make(dp, port))
+        dp.send_msg(make(dp, block))
         return True
 
-    def note(self, now, host, action, rate):
-        dpid, port = host["key"]
-        self.store.add_action({"time": now, "dpid": dpid, "port": port, "mac": host["mac"], "ip": host["ip"],
-                               "action": action, "rate": rate, "baseline": host["baseline"]})
+    def note(self, now, block, action, rate):
+        dpid, port = block["key"]
+        self.store.add_action({"time": now, "dpid": dpid, "port": port, "mac": block["mac"], "ip": block["ip"],
+                               "action": action, "rate": rate, "baseline": block["baseline"], "what": what(block)})
 
     def log_summary(self):
         with self.lock:

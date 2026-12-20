@@ -71,7 +71,7 @@ def fill_database(path, start=T0, settings=SETTINGS):
                                        (86.0, 2, 2, "10.0.0.1", "block"), (86.5, 4, 2, "10.0.0.9", "block"),
                                        (98.0, 2, 2, "10.0.0.1", "unblock")):
         store.add_action({"time": start + at, "dpid": dpid, "port": port, "mac": "m", "ip": ip, "action": action,
-                          "rate": 600.0, "baseline": 0.0})
+                          "rate": 600.0, "baseline": 0.0, "what": "everything"})
     for t in range(0, 100, 2):
         for dpid in (1, 4):
             rules = 1000 if dpid == 4 and 70 <= t < 80 else 30

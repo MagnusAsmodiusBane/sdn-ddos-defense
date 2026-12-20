@@ -43,11 +43,14 @@ def blocks(db, start, end, scenario):
     """The blocks put on during a run (seconds from its start to end, plus LATE_S), each with
     when it came off (NaN if it didn't before the network stopped) and who the host was then:
     the attack it was part of, ongoing or ended under AFTERMATH_S ago, or "bystander"."""
-    query = f"SELECT {', '.join(ACTION_COLUMNS)} FROM actions WHERE time >= ? AND time <= ? ORDER BY time"
-    try:
-        found = pd.DataFrame(db.execute(query, (start, start + end + LATE_S)).fetchall(), columns=ACTION_COLUMNS)
-    except sqlite3.OperationalError:  # a database from before blocking: no such table
+    have = [row[1] for row in db.execute("PRAGMA table_info(actions)")]
+    if not have:  # a database from before blocking
         return pd.DataFrame(columns=[*ACTION_COLUMNS, "at", "lifted", "who"])
+    columns = [c for c in ACTION_COLUMNS if c in have]  # an older table has no "what": its blocks took everything
+    query = f"SELECT {', '.join(columns)} FROM actions WHERE time >= ? AND time <= ? ORDER BY time"
+    found = pd.DataFrame(db.execute(query, (start, start + end + LATE_S)).fetchall(), columns=columns)
+    found = found.reindex(columns=ACTION_COLUMNS)
+    found["what"] = found["what"].where(found["what"].notna(), "everything")
     found["at"] = found["time"] - start
     attackers = [(host_ip(h), e) for e in scenario.get("events") or [] if "attack" in e for h in e["from"]]
     rows = []
@@ -147,11 +150,12 @@ def check_run(run, db, detector, quietest):
     if found.empty:
         print("\nNo blocks.")
         return
-    print(f"\n{'blocked at':>10}  {'host':<12}{'where':<13}{'packets/s':>10}{'usual':>7}{'lifted at':>11}  who")
+    print(f"\n{'blocked at':>10}  {'host':<12}{'where':<13}{'dropping':<20}{'packets/s':>10}{'usual':>7}"
+          f"{'lifted at':>11}  who")
     for b in found.itertuples():
         lifted = "-" if np.isnan(b.lifted) else f"{b.lifted:.1f} s"
-        print(f"{b.at:>8.1f} s  {b.ip:<12}{f's{b.dpid:.0f} port {b.port:.0f}':<13}{b.rate:>10.0f}{b.baseline:>7.0f}"
-              f"{lifted:>11}  {b.who}")
+        print(f"{b.at:>8.1f} s  {b.ip:<12}{f's{b.dpid:.0f} port {b.port:.0f}':<13}{b.what:<20}{b.rate:>10.0f}"
+              f"{b.baseline:>7.0f}{lifted:>11}  {b.who}")
     bystanders = int((found["who"] == "bystander").sum())
     print(f"{len(found)} block{'s' if len(found) > 1 else ''}: {len(found) - bystanders} of attackers, "
           f"{bystanders} of bystanders." + (" A block with no lift time was still on when the network stopped."

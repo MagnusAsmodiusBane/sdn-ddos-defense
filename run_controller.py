@@ -14,7 +14,10 @@ Detection options:
     --detect-switch N  the switch it judges (default 1, the core)
 
 Response options (need --model):
-    --respond block  while the alarm is on, block the hosts behind it at their own port
+    --respond block  while the alarm is on, block everything from the hosts behind it, at their own port
+    --respond targeted
+                     block v2: drop only the attack's IPv4 traffic (its protocol to its target) from those
+                     hosts, and when only the anomaly score flagged the alarm, wait a window first
     --rise N         a host is behind the alarm if it sends N packets/s or more over its usual rate (default 100)
     --protect IPS    hosts never blocked, comma-separated (default 10.0.0.100,10.0.0.101: web and udpsvc)
 
@@ -48,7 +51,7 @@ def main() -> None:
     options.add_argument("--record")
     options.add_argument("--model")
     options.add_argument("--detect-switch", type=int, default=1)
-    options.add_argument("--respond", choices=["block"])
+    options.add_argument("--respond", choices=["block", "targeted"])
     options.add_argument("--rise", type=float, default=100.0)
     options.add_argument("--protect", default="10.0.0.100,10.0.0.101")
     options.add_argument("--packet-in-cap", type=float, default=0.0)

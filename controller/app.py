@@ -14,6 +14,7 @@
   packet-ins each switch sends (controller/packet_in_cap.py).
 """
 import os
+import time
 
 from os_ken.base import app_manager
 from os_ken.controller import ofp_event
@@ -92,6 +93,8 @@ class LearningSwitch(app_manager.OSKenApp):
         if eth.ethertype == ether_types.ETH_TYPE_LLDP:
             return
         self.hosts.saw(dp.id, in_port, eth.src, sender)
+        if ip is not None:
+            self.hosts.start(dp.id, in_port, time.time(), ip.dst, ip.proto)
 
         # Learn where the sender lives, then look up the receiver.
         ports = self.mac_to_port.setdefault(dp.id, {})
