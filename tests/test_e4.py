@@ -22,12 +22,12 @@ SETTINGS = {"poll": 2.0, "model": "data/models/v1.pkl", "switch": 1, "respond": 
             "protect": "10.0.0.100,10.0.0.101", "packet_in_cap": 100.0, "usual_polls": 7}
 
 
-def write_requests(path, rows):
+def write_requests(path, rows, start=T0):
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["time", "outcome", "latency_ms"])
-        writer.writerows([f"{T0 + t:.3f}", outcome, f"{ms:.1f}"] for t, outcome, ms in rows)
+        writer.writerows([f"{start + t:.3f}", outcome, f"{ms:.1f}"] for t, outcome, ms in rows)
 
 
 def make_run(folder, name="demo-seed6-20261220-080000", start=T0):
@@ -45,13 +45,13 @@ def make_run(folder, name="demo-seed6-20261220-080000", start=T0):
     # its last two requests in that time got through all the same
     write_requests(run / "normal" / "http_h1.csv",
                    [(t, "timeout" if 20 < t < 30 or 86 < t < 96 else "ok", 1000.0 if 30 < t < 40 else 4.0)
-                    for t in seconds])
+                    for t in seconds], start)
     # h2: fine, except while blocked by mistake at 55-57 s, and once more after the block, for its own reasons
     write_requests(run / "normal" / "http_h2.csv",
-                   [(t, "timeout" if 55 < t < 57 or t == 58.5 else "ok", 5.0) for t in seconds])
+                   [(t, "timeout" if 55 < t < 57 or t == 58.5 else "ok", 5.0) for t in seconds], start)
     write_requests(run / "normal" / "udp_h4.csv", [(t, "timeout" if t in (70.0, 72.0) else "ok", 2.0)
-                                                    for t in range(0, 100, 2)])
-    write_requests(run / "flash" / "http_h2_at50.csv", [(50.2 + i / 10, "ok", 6.0) for i in range(100)])
+                                                    for t in range(0, 100, 2)], start)
+    write_requests(run / "flash" / "http_h2_at50.csv", [(50.2 + i / 10, "ok", 6.0) for i in range(100)], start)
     received = [{"sum": {"start": i, "end": i + 1, "bytes": 125_000 if 70 <= i < 80 else 375_000}} for i in range(100)]
     (run / "normal" / "bulk_h8.json").write_text(json.dumps({
         "start": {"timestamp": {"timesecs": int(start)}}, "intervals": [],
@@ -59,7 +59,7 @@ def make_run(folder, name="demo-seed6-20261220-080000", start=T0):
     return run
 
 
-def fill_database(path, start=T0, settings=SETTINGS):
+def fill_database(path, start=T0, settings=SETTINGS, every=2.0):
     store = Store(path)
     store.add_session({"time": start - 100, **settings})
     for at, alarm in ((4.0, 1), (22.4, 1), (24.4, 1), (30.0, 0), (72.4, 1), (87.0, 1)):
@@ -72,11 +72,11 @@ def fill_database(path, start=T0, settings=SETTINGS):
                                        (98.0, 2, 2, "10.0.0.1", "unblock")):
         store.add_action({"time": start + at, "dpid": dpid, "port": port, "mac": "m", "ip": ip, "action": action,
                           "rate": 600.0, "baseline": 0.0, "what": "everything"})
-    for t in range(0, 100, 2):
+    for t in np.arange(0, 100, every):  # a poll of both switches every 2 s, or as asked
         for dpid in (1, 4):
             rules = 1000 if dpid == 4 and 70 <= t < 80 else 30
             store.add({**{c: 0.0 for c in FEATURE_COLUMNS}, "time": start + t + 0.1, "dpid": dpid,
-                       "active_flows": rules, "controller_cpu": 0.5 if t == 72 else 0.02}, [])
+                       "active_flows": rules, "controller_cpu": 0.5 if t == 72 else 0.1 if 50 <= t < 60 else 0.02}, [])
     return sqlite3.connect(path)
 
 
@@ -89,7 +89,10 @@ def measured(tmp_path):
 
 def test_each_attack_is_a_part_named_apart_when_its_kind_repeats(measured):
     assert list(measured) == ["calm", "syn", "flash crowd", "udp 70-80 s", "udp 85-95 s", "after an attack"]
-    assert {row["arm"] for row in measured.values()} == {"block, 7-poll memory + cap 100"}
+    assert {row["arm"] for row in measured.values()} == {"block, 14 s memory + cap 100"}
+    assert [row["kind"] for row in measured.values()] == [
+        "calm", "attack", "flash crowd", "attack", "attack", "after an attack"]
+    assert {row["poll"] for row in measured.values()} == {2.0}
 
 
 def test_web_success_and_slow_successes_during_an_attack(measured):
@@ -110,9 +113,9 @@ def test_alarms_and_blocks_are_timed_from_the_attack_s_start(measured):
     assert measured["syn"]["alarm_after_s"] == pytest.approx(2.4)
     assert measured["syn"]["block_after_s"] == pytest.approx(2.4)
     assert measured["udp 85-95 s"]["block_after_s"] == pytest.approx(1.0)  # h1 went first, then h9
-    assert measured["calm"]["alarm_windows"] == 1 and measured["flash crowd"]["alarm_windows"] == 0
-    assert measured["after an attack"]["alarm_windows"] == 0
-    assert np.isnan(measured["syn"].get("alarm_windows", np.nan))
+    assert measured["calm"]["alarm_s"] == 2.0 and measured["flash crowd"]["alarm_s"] == 0  # 1 window of 2 s
+    assert measured["after an attack"]["alarm_s"] == 0
+    assert np.isnan(measured["syn"].get("alarm_s", np.nan))
 
 
 def test_blocks_of_bystanders_and_the_requests_their_hosts_lost(measured):
@@ -128,17 +131,22 @@ def test_blocks_of_bystanders_and_the_requests_their_hosts_lost(measured):
 def test_what_the_controller_carried(measured):
     assert measured["udp 70-80 s"]["most_rules"] == 1030  # both switches at the same poll
     assert measured["udp 70-80 s"]["top_cpu_pct"] == pytest.approx(50)
+    assert measured["udp 70-80 s"]["mean_cpu_pct"] == pytest.approx(11.6)  # 2 polls of 10 at 50%, the rest at 2%
+    assert measured["calm"]["mean_cpu_pct"] == pytest.approx(2)
+    assert measured["flash crowd"]["mean_cpu_pct"] == pytest.approx(10)
     assert measured["calm"]["most_rules"] == 60
 
 
 def test_each_run_takes_the_settings_of_the_controller_running_then(tmp_path):
     db = fill_database(tmp_path / "telemetry.sqlite")
     Store(tmp_path / "telemetry.sqlite").add_session({"time": T0 + 500, **SETTINGS, "respond": "", "packet_in_cap": 0})
-    assert e4.arm(e4.settings_at(db, T0)) == "block, 7-poll memory + cap 100"
+    assert e4.arm(e4.settings_at(db, T0)) == "block, 14 s memory + cap 100"
     assert e4.arm(e4.settings_at(db, T0 + 600)) == "no defense"
     assert e4.settings_at(db, T0 - 200) is None and e4.arm(None) == "unknown"
     assert e4.arm({**SETTINGS, "respond": "", "model": ""}) == "cap 100, no detector"
-    assert e4.arm({**SETTINGS, "respond": "targeted", "packet_in_cap": 0, "usual_polls": 15}) == "targeted, 15-poll memory"
+    assert e4.arm({**SETTINGS, "respond": "targeted", "packet_in_cap": 0, "usual_polls": 15}) == "targeted, 30 s memory"
+    assert e4.arm({**SETTINGS, "poll": 1.0, "usual_polls": 14}) == "block, 14 s memory + cap 100, polling every 1 s"
+    assert e4.arm({**SETTINGS, "respond": "", "poll": 5.0}) == "cap 100, polling every 5 s"
     assert e4.settings_at(sqlite3.connect(tmp_path / "older.sqlite"), T0) is None  # no sessions table at all
 
 
@@ -151,11 +159,11 @@ def test_sessions_from_before_the_memory_was_recorded_had_the_first_one(tmp_path
     db.commit()
     found = e4.settings_at(db, T0)
     assert found["usual_polls"] is None and found["rise"] == 100.0
-    assert e4.arm(found) == "block, 15-poll memory + cap 100"
+    assert e4.arm(found) == "block, 30 s memory + cap 100"
     db.close()
     Store(tmp_path / "telemetry.sqlite")  # the controller's next start adds the column, empty in the old rows
     found = e4.settings_at(sqlite3.connect(tmp_path / "telemetry.sqlite"), T0)
-    assert found["usual_polls"] is None and e4.arm(found) == "block, 15-poll memory + cap 100"
+    assert found["usual_polls"] is None and e4.arm(found) == "block, 30 s memory + cap 100"
 
 
 def test_runs_come_from_batch_folders_or_run_folders(tmp_path):
@@ -194,11 +202,11 @@ def test_lab_host_names(tmp_path):
 def test_the_tables_put_the_arms_side_by_side(capsys):
     parts = pd.DataFrame([{"arm": "no defense", "part": "syn", "web_ok": 0.05, "block_after_s": np.nan},
                           {"arm": "no defense", "part": "syn", "web_ok": 0.07, "block_after_s": np.nan},
-                          {"arm": "block, 7-poll memory + cap 100", "part": "syn", "web_ok": 0.9,
+                          {"arm": "block, 14 s memory + cap 100", "part": "syn", "web_ok": 0.9,
                            "block_after_s": 2.4}])
     e4.print_tables(parts)
     printed = capsys.readouterr().out
-    assert "no defense" in printed and "block, 7-poll memory + cap 100" in printed
+    assert "no defense" in printed and "block, 14 s memory + cap 100" in printed
     syn_rows = [line.split() for line in printed.splitlines() if line.startswith("syn")]
     assert syn_rows[0] == ["syn", "6%", "90%"]  # the mean of 5% and 7%, then the blocking arm
     assert syn_rows[1] == ["syn", "-", "2.4"]

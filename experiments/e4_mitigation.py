@@ -13,11 +13,11 @@ and the 10 s after one: those are parts of their own, as the live check counts t
     percentile time of those that did
   - UDP: the share of UDP requests answered
   - bulk: the bulk transfer's throughput, as its receiving end measured it
-  - alarms: seconds from an attack's start to the first alarm; alarm windows elsewhere
+  - alarms: seconds from an attack's start to the first alarm; seconds of alarm elsewhere
   - blocks: seconds from an attack's start to the first block of one of its hosts; blocks
     of hosts that weren't attacking (bystanders); and normal requests that failed while
     their host was blocked
-  - the controller: the most rules on all switches at once, and its highest CPU use
+  - the controller: the most rules on all switches at once, and its mean and highest CPU use
 
 Writes to data/results/e4/: e4_tables.txt (everything printed) and e4_parts.csv (one row
 per run and part).
@@ -42,6 +42,7 @@ from ml.scoring import AFTERMATH_S  # noqa: E402
 
 REQUEST_COLUMNS = ["host", "t", "ok", "latency_ms"]
 FIRST_MEMORY = 15  # the calm polls a host's usual rate came from until E3, before sessions recorded it
+DEFAULT_POLL = 2.0  # seconds between polls, unless an arm's name says otherwise
 
 
 def runs_in(paths):
@@ -69,12 +70,14 @@ def arm(settings):
     """A short name for what the controller did."""
     if settings is None:
         return "unknown"
+    poll = settings.get("poll") or DEFAULT_POLL
     done = [settings["respond"]] if settings["respond"] else []
-    if done:  # blocking: and the calm polls a host's usual rate came from, 15 before sessions recorded it
-        done[0] += f", {settings.get('usual_polls') or FIRST_MEMORY:g}-poll memory"
+    if done:  # blocking: and how far back a host's usual rate looked, 15 polls before sessions recorded it
+        done[0] += f", {(settings.get('usual_polls') or FIRST_MEMORY) * poll:g} s memory"
     if settings["packet_in_cap"]:
         done.append(f"cap {settings['packet_in_cap']:g}")
-    return (" + ".join(done) or "no defense") + ("" if settings["model"] else ", no detector")
+    return ((" + ".join(done) or "no defense") + ("" if settings["model"] else ", no detector")
+            + ("" if poll == DEFAULT_POLL else f", polling every {poll:g} s"))
 
 
 def subtract(intervals, holes):
@@ -187,10 +190,11 @@ def measure_run(run, db):
         theirs = everyone[(everyone["host"] == host_name(b.ip)) & (everyone["t"] >= b.at) & (everyone["t"] < ended)]
         lost += theirs.loc[~theirs["ok"], "t"].tolist()
 
-    found = []
+    found, poll = [], (settings or {}).get("poll") or DEFAULT_POLL
     for name, intervals, event in parts_of(scenario, read_stretches(run), t0):
+        kind = "attack" if event and "attack" in event else "flash crowd" if event else name
         row = {"run": run.name, "scenario": scenario["name"], "seed": scenario["seed"], "arm": arm(settings),
-               "part": name}
+               "poll": poll, "part": name, "kind": kind}
         w, u = web[inside(web["t"], intervals)], udp[inside(udp["t"], intervals)]
         row.update(web_ok=share_ok(w), web_p95_ms=p95_ok(w), web_requests=len(w), udp_ok=share_ok(u),
                    udp_requests=len(u), bulk_mbps=mbps(spans, intervals))
@@ -202,11 +206,12 @@ def measure_run(run, db):
                              & (blocked["at"] >= start) & (blocked["at"] <= end + AFTERMATH_S)]
             row["block_after_s"] = theirs["at"].min() - start if len(theirs) else np.nan
         else:
-            row["alarm_windows"] = int(inside(alarms, intervals).sum())
+            row["alarm_s"] = int(inside(alarms, intervals).sum()) * poll  # each alarm window covers a poll
         row["bystander_blocks"] = int(((blocked["who"] == "bystander") & inside(blocked["at"], intervals)).sum())
         row["lost_requests"] = int(inside(lost, intervals).sum())
         p = polls[inside(polls["t"], intervals)]
-        row["most_rules"] = p.groupby((p["t"] / (settings or {}).get("poll", 2.0)).round())["rules"].sum().max()
+        row["most_rules"] = p.groupby((p["t"] / poll).round())["rules"].sum().max()
+        row["mean_cpu_pct"] = p["cpu"].mean() * 100 if len(p) else np.nan  # each poll's CPU covers its interval
         row["top_cpu_pct"] = p["cpu"].max() * 100 if len(p) else np.nan
         found.append(row)
     return found
@@ -218,12 +223,13 @@ TABLES = [  # (title, column, format)
     ("UDP requests answered", "udp_ok", lambda v: f"{v:.0%}"),
     ("Bulk transfer, Mbps, as received", "bulk_mbps", lambda v: f"{v:.1f}"),
     ("Seconds from an attack's start to the first alarm", "alarm_after_s", lambda v: f"{v:.1f}"),
-    ("Alarm windows with no attack going on", "alarm_windows", lambda v: f"{v:.1f}"),
+    ("Seconds of alarm with no attack going on", "alarm_s", lambda v: f"{v:.1f}"),
     ("Seconds from an attack's start to the first block of one of its hosts", "block_after_s",
      lambda v: f"{v:.1f}"),
     ("Blocks of bystanders", "bystander_blocks", lambda v: f"{v:.1f}"),
     ("Normal requests that failed while their host was blocked", "lost_requests", lambda v: f"{v:.1f}"),
     ("Most rules on all switches at once", "most_rules", lambda v: f"{v:,.0f}"),
+    ("The controller's mean CPU use, % of one core", "mean_cpu_pct", lambda v: f"{v:.0f}"),
     ("The controller's highest CPU use, % of one core", "top_cpu_pct", lambda v: f"{v:.0f}"),
 ]
 
@@ -242,6 +248,18 @@ def print_tables(parts):
             if all(v.empty for v in values):
                 continue
             print(f"{name:<22}" + "".join(f"{(fmt(v.mean()) if len(v) else '-'):>{width}}" for v in values))
+
+
+def measure_all(runs, db):
+    """Every run's parts, one row each, saying which runs can't be used and why."""
+    parts = []
+    for run, _ in runs:
+        found = measure_run(run, db)
+        if isinstance(found, str):
+            print(f"skipping {run.name}: {found}")
+        else:
+            parts += found
+    return pd.DataFrame(parts)
 
 
 def describe(runs, db):
@@ -278,14 +296,7 @@ def main():
     out = REPO / "data" / "results" / "e4"
     with printed_to(out / "e4_tables.txt"):
         describe(runs, db)
-        parts = []
-        for run, _ in runs:
-            found = measure_run(run, db)
-            if isinstance(found, str):
-                print(f"skipping {run.name}: {found}")
-            else:
-                parts += found
-        parts = pd.DataFrame(parts)
+        parts = measure_all(runs, db)
         print_tables(parts)
         parts.to_csv(out / "e4_parts.csv", index=False)
         print(f"\nEach run's numbers: {out / 'e4_parts.csv'}")
