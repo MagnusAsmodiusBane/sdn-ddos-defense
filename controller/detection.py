@@ -26,8 +26,12 @@ from ml.train import load_model
 
 
 class LiveDetector:
-    def __init__(self, path, switch=1, log=None):
-        self.detector, self.about = load_model(path)
+    def __init__(self, path=None, switch=1, log=None, quietest=0.0):
+        """path: a model ml/train.py saved. Without one, each window's verdict has to come with it, as
+        for an experiment replaying a detector's verdicts (experiments/e3_collateral.py), and quietest
+        is the floor."""
+        self.detector, self.about = load_model(path) if path else (None, {"quietest_pkts_per_s": quietest})
+        self.cutoff = getattr(self.detector, "cutoff", float("nan"))  # the anomaly score's, for the log
         self.switch = switch
         self.quietest = self.about.get("quietest_pkts_per_s", 0.0)  # a model saved without it judges every window
         self.log = log or logging.getLogger("Detection")
@@ -35,20 +39,21 @@ class LiveDetector:
         self.alarm_since = None   # when the alarm going on started, or None
         self.calm = False         # whether the switch's last window was judged and not flagged
 
-    def judge(self, row):
+    def judge(self, row, judged=None):
         """A verdict on a feature row from telemetry.py, as a dict with DETECTION_COLUMNS, or
-        None if the row is from another switch or too quiet to judge."""
+        None if the row is from another switch or too quiet to judge. judged: the row's (flag,
+        forest probability, anomaly score) if already worked out; otherwise the model works them out."""
         if row["dpid"] != self.switch:
             return None
         if row["pkts_per_s"] < self.quietest:
             self.start_afresh("too little traffic to judge", row["time"])
             return None
-        flag, proba, score = self.detector.flag_one(window_inputs(row))
+        flag, proba, score = judged if judged is not None else self.detector.flag_one(window_inputs(row))
         alarm, self.flagged, self.calm = flag and self.flagged, flag, not flag
         if alarm and self.alarm_since is None:
             self.alarm_since = row["time"]
             self.log.warning("ALARM at s%d: attack suspected (forest %.2f, anomaly score %.2f, cutoff %.2f)",
-                             self.switch, proba, score, self.detector.cutoff)
+                             self.switch, proba, score, self.cutoff)
         elif not alarm and self.alarm_since is not None:
             self.log.warning("alarm at s%d over after %.0f s", self.switch, row["time"] - self.alarm_since)
             self.alarm_since = None
