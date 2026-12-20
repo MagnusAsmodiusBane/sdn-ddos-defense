@@ -85,10 +85,14 @@ class Hosts:
 
 
 class Blocker:
-    def __init__(self, rise=100.0, protect=(), targeted=False):
+    def __init__(self, rise=100.0, protect=(), targeted=False, usual_polls=USUAL_POLLS):
+        """usual_polls: how many of a host's last calm polls its usual rate comes from. Fewer follow a
+        host whose sending stepped up sooner, and also an attack the detector is slow to flag. Under 5,
+        too few may be left once the last RECENT_S seconds are left out. E3 compares a few."""
         self.rise, self.protect, self.targeted = rise, {ip for ip in protect if ip}, targeted
+        self.usual_polls = usual_polls
         self.latest = {}   # (dpid, port) -> (time, packets/s arriving) at its switch's last poll
-        self.usual = {}    # (dpid, port) -> its last USUAL_POLLS calm polls: (time, packets/s arriving)
+        self.usual = {}    # (dpid, port) -> its last usual_polls calm polls: (time, packets/s arriving)
         self.blocked = {}  # (dpid, port) -> the suspect it blocked, with since and quiet
         self.flows = {}    # dpid -> {(source, destination, protocol): packets/s} of its IPv4 rules, last poll
 
@@ -103,7 +107,7 @@ class Blocker:
             block = self.blocked.get(key)
             if block is None:
                 if calm:
-                    self.usual.setdefault(key, deque(maxlen=USUAL_POLLS)).append((now, arriving))
+                    self.usual.setdefault(key, deque(maxlen=self.usual_polls)).append((now, arriving))
                 continue
             block["quiet"] = block["quiet"] + 1 if arriving < block["baseline"] + self.rise else 0
             if block["quiet"] >= QUIET_POLLS or now - block["since"] >= HOLD_S:

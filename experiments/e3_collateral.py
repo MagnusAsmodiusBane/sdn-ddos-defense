@@ -20,14 +20,23 @@ The runs had no blocking, so the replay can't know how a host would have reacted
 blocked TCP client backs off and is soon let go, while here it keeps its recorded rate. So it
 counts blocks, not how long they would have lasted or what they would have cost.
 
-Writes to data/results/<dataset>/: e3_tables.txt (everything printed) and e3_blocks.csv (every
-block of every replay).
+Two more answers come with it. For each detector, the attacks never blocked, split by whether the
+alarm was on while they ran: a quiet attacker can raise the alarm yet never send enough over its
+usual rate to be singled out. And the controller's own setup (online + anomaly, waiting a window)
+is replayed again with each host's usual rate taken from fewer of its calm polls (MEMORIES). A
+short memory catches up with a host that just joined a flash crowd, which the 15-poll memory still
+takes for quiet, but it also catches up with an attacker the detector is slow to flag.
+
+Writes to data/results/<dataset>/: e3_tables.txt (everything printed), e3_blocks.csv (every
+block of every replay, with the memory it used) and e3_attacks.csv (every attack of every replay:
+seconds to its first block, NaN if none, and whether the alarm was on while it ran).
 """
 import argparse
 import json
 import logging
 import sqlite3
 import sys
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +45,7 @@ import pandas as pd
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 from controller.detection import LiveDetector  # noqa: E402
-from controller.mitigation import Blocker, Hosts, ready  # noqa: E402
+from controller.mitigation import USUAL_POLLS, Blocker, Hosts, ready  # noqa: E402
 from ml.detectors import Forest, Online, make_detectors, model_inputs  # noqa: E402
 from ml.live_check import host_ip  # noqa: E402
 from ml.report import printed_to  # noqa: E402
@@ -49,6 +58,11 @@ QUIET.addHandler(logging.NullHandler())
 QUIET.propagate = False
 DURING = {"attack": "an attack", "straddle": "an attack", "aftermath": "after an attack", "crowd": "flash crowd",
           "calm": "calm"}
+LIVE = "online + anomaly, v2 wait"      # the replay of what the controller runs: --respond targeted
+MEMORIES = tuple(dict.fromkeys((USUAL_POLLS, 15, 10, 7, 5)))  # its calm polls a host's usual rate comes from
+BLOCK_COLUMNS = ["detector", "memory", "run", "seed", "ip", "t", "lifted_t", "rate", "baseline", "who", "during",
+                 "at", "lifted", "key"]
+ATTACK_COLUMNS = ["detector", "memory", "run", "attack", "seconds", "alarmed"]
 
 
 def lab_hosts():
@@ -76,13 +90,13 @@ def verdicts(detector, train, test):
     return pd.DataFrame({"flag": detector.fit(train).predict(test), "proba": np.nan}, index=test.index)
 
 
-def replay(windows, polls, quietest, wait, rise=100.0, poll_s=2.0):
+def replay(windows, polls, quietest, wait, rise=100.0, poll_s=2.0, usual_polls=USUAL_POLLS):
     """The blocks the controller would have made in one run, going as it goes (controller/telemetry.py):
     windows are the run's windows at SWITCH (time, pkts_per_s, flag, proba), polls the port counters
     of every switch (time, dpid, port, rx_packets per second). Returns the blocks, as dicts of ip, key,
     at, lifted (NaN if still on at the end), rate and baseline, and the times of the alarm windows."""
     live = LiveDetector(switch=SWITCH, log=QUIET, quietest=quietest)
-    blocker, hosts = Blocker(rise, PROTECT), lab_hosts()
+    blocker, hosts = Blocker(rise, PROTECT, usual_polls=usual_polls), lab_hosts()
     judged = {w.time: w for w in windows.itertuples()}
     made, on, alarmed = [], {}, []  # on: (dpid, port) -> position in made of the block on it now
     for (now, dpid), group in polls.groupby(["time", "dpid"], sort=True):
@@ -121,6 +135,18 @@ def time_to_block(blocks, events):
     return found
 
 
+def alarm_during(alarmed, events, poll_s=2.0):
+    """For each attack in the run: whether an alarm window overlapped it. alarmed holds the alarm windows'
+    times in seconds from the run's start; a window covers the poll_s seconds up to its time."""
+    return [any(e["start"] < t < e["end"] + poll_s for t in alarmed) for e in events if "attack" in e]
+
+
+def attack_name(scenario, e):
+    """An attack as every seed of its scenario has it: "stealth's icmp at 190 s from h9, h12, 30 packets/s each"."""
+    each = " each" if len(e["from"]) > 1 else ""
+    return f"{scenario}'s {e['attack']} at {e['start']:g} s from {', '.join(e['from'])}, {e['rate']:g} packets/s{each}"
+
+
 def port_polls(db, windows):
     """Every switch's port counters from a run's first window to its last."""
     return pd.DataFrame(db.execute("SELECT time, dpid, port, rx_packets FROM ports WHERE time >= ? AND time <= ? "
@@ -145,19 +171,87 @@ def summary(blocks, attacks, crowd_alarms, runs):
     return pd.DataFrame(rows)
 
 
-def print_summary(table, runs):
-    print(f"\nBlocks the alarms would have made, over {runs} runs, each judged by detectors that never "
-          "trained on its seed:")
-    print(f"{'':<28}{'attacks':>10}{'seconds':>9}  {'bystanders blocked per run, when':>34}{'crowd windows':>16}")
-    print(f"{'detector':<28}{'blocked':>10}{'to block':>9}  {'calm':>8}{'crowd':>8}{'after':>8}{'attack':>10}"
-          f"{'with an alarm':>16}")
+def print_summary(table, runs, title=None, first="detector", alarms=True):
+    """The summary as a table. With alarms, the share of crowd windows with an alarm, and what the columns
+    mean, under it; without, as for replays of one detector, which share it."""
+    print("\n" + (title or f"Blocks the alarms would have made, over {runs} runs, each judged by detectors that "
+                           "never trained on its seed:"))
+    print(f"{'':<28}{'attacks':>10}{'seconds':>9}  {'bystanders blocked per run, when':>34}"
+          + (f"{'crowd windows':>16}" if alarms else ""))
+    print(f"{first:<28}{'blocked':>10}{'to block':>9}  {'calm':>8}{'crowd':>8}{'after':>8}{'attack':>10}"
+          + (f"{'with an alarm':>16}" if alarms else ""))
     for r in table.itertuples(index=False):
         blocked = f"{r.attacks_blocked} of {r.attacks}"
         seconds = "-" if np.isnan(r.seconds_to_block) else f"{r.seconds_to_block:.1f}"
         print(f"{r.detector:<28}{blocked:>10}{seconds:>9}  {r.calm:>8.2f}{r.crowd:>8.2f}{r.after:>8.2f}"
-              f"{r.attack:>10.2f}{r.crowd_alarm_share:>15.0%}")
-    print("\ncrowd: during a flash crowd; after: in the 10 s after an attack; attack: during an attack, a host "
-          "not in it.")
+              f"{r.attack:>10.2f}" + (f"{r.crowd_alarm_share:>15.0%}" if alarms else ""))
+    if alarms:
+        print("\ncrowd: during a flash crowd; after: in the 10 s after an attack; attack: during an attack, a host "
+              "not in it.")
+
+
+def missed(attacks):
+    """One row per detector: its attacks never blocked, with the alarm on while they ran and without."""
+    gone, rows = attacks[attacks["seconds"].isna()], []
+    for name in dict.fromkeys(attacks["detector"]):
+        alarmed = gone.loc[gone["detector"] == name, "alarmed"].astype(bool)
+        rows.append({"detector": name, "alarm_on": int(alarmed.sum()), "no_alarm": int((~alarmed).sum())})
+    return pd.DataFrame(rows)
+
+
+def misses_of(attacks, name):
+    """The attacks one replay never got blocked, each once for all its seeds: (attack, runs it was missed
+    in, runs it was in, runs it was missed in with the alarm on)."""
+    found = []
+    for attack, runs in attacks[attacks["detector"] == name].groupby("attack", sort=False):
+        gone = runs[runs["seconds"].isna()]
+        if len(gone):
+            found.append((attack, len(gone), len(runs), int(gone["alarmed"].sum())))
+    return found
+
+
+def memory_changes(attacks):
+    """For each memory in MEMORIES but the controller's: the attacks the live replay blocks with it and
+    not with the controller's ("gained"), and the other way round ("lost"), as (memory, change, attack,
+    runs)."""
+    live = attacks[attacks["detector"] == LIVE]
+    blocked = {memory: {(r.run, r.attack) for r in group.itertuples() if not np.isnan(r.seconds)}
+               for memory, group in live.groupby("memory")}
+    base, found = blocked.get(USUAL_POLLS, set()), []
+    for memory in (m for m in MEMORIES[1:] if m in blocked):
+        other = blocked.get(memory, set())
+        for change, which in (("lost", base - other), ("gained", other - base)):
+            found += [(memory, change, attack, runs) for attack, runs in Counter(a for _, a in sorted(which)).items()]
+    return found
+
+
+def memory_label(memory):
+    return f"{memory} calm polls" + (" (as now)" if memory == USUAL_POLLS else "")
+
+
+def print_findings(blocks, attacks, crowd_alarms, runs):
+    """Everything E3 prints after the seeds: the summary, the attacks never blocked, and the memories.
+    blocks and attacks are every replay's, with the columns of BLOCK_COLUMNS and ATTACK_COLUMNS."""
+    main = attacks[attacks["memory"] == USUAL_POLLS]
+    print_summary(summary(blocks[blocks["memory"] == USUAL_POLLS], main, crowd_alarms, runs), runs)
+    print("\nAttacks never blocked, by whether the alarm was on while they ran:")
+    print(f"{'detector':<28}{'alarm on':>10}{'no alarm':>10}")
+    for r in missed(main).itertuples(index=False):
+        print(f"{r.detector:<28}{r.alarm_on:>10}{r.no_alarm:>10}")
+    print(f"\nAttacks {LIVE} never got blocked:")
+    for attack, gone, of, alarmed in misses_of(main, LIVE):
+        print(f"  {attack}: in {gone} of {of} runs, with the alarm on in {alarmed} of them")
+    if not misses_of(main, LIVE):
+        print("  none")
+    by_memory = [d[d["detector"] == LIVE].assign(detector=lambda d: d["memory"].map(memory_label))
+                 for d in (blocks, attacks)]
+    print_summary(summary(*by_memory, {}, runs), runs, first="usual rate from", alarms=False,
+                  title=f"{LIVE} again, each host's usual rate taken from fewer of its calm polls:")
+    print(f"\nAttacks blocked otherwise than with {memory_label(USUAL_POLLS)}:")
+    for memory, change, attack, n in memory_changes(attacks):
+        print(f"  {memory_label(memory)}: {change} {attack}, in {n} run{'s' * (n != 1)}")
+    if not memory_changes(attacks):
+        print("  none: every memory blocked the same attacks")
 
 
 def main():
@@ -179,8 +273,25 @@ def replays_of(name):
     """The replays of one detector: (name, whether blocks wait a window when only the anomaly score
     flagged). Only online + anomaly has the two kinds of alarm, so only it is replayed both ways."""
     if name == "online + anomaly":
-        return [("online + anomaly, at once", False), ("online + anomaly, v2 wait", True)]
+        return [("online + anomaly, at once", False), (LIVE, True)]
     return [(name, True)]
+
+
+def replay_run(windows, polls, meta, quietest, wait, rise=100.0, poll_s=2.0, usual_polls=USUAL_POLLS):
+    """Replay one run (meta: its run.json) and tell what came of it: its blocks, each with when it came
+    and whose host it hit; its attacks, each with the seconds to its first block and whether the alarm
+    was on while it ran; and its flash-crowd windows as (those with the alarm on, all of them)."""
+    t0, scenario = meta["start_time"], meta["scenario"]
+    events = scenario.get("events") or []
+    kinds = dict(zip(windows["time"], windows["kind"]))
+    made, alarmed = replay(windows, polls, quietest, wait, rise, poll_s, usual_polls)
+    for b in made:
+        b.update(t=b["at"] - t0, lifted_t=b["lifted"] - t0, who=who(b["at"] - t0, b["ip"], events),
+                 during=DURING.get(kinds.get(b["at"]), "calm"))
+    names = [attack_name(scenario.get("name", "?"), e) for e in events if "attack" in e]
+    found = [{"attack": a, "seconds": s, "alarmed": on} for a, s, on in
+             zip(names, time_to_block(made, events), alarm_during([t - t0 for t in alarmed], events, poll_s))]
+    return made, found, (sum(kinds.get(t) == "crowd" for t in alarmed), int((windows["kind"] == "crowd").sum()))
 
 
 def run(dataset, db_path, rise, out):
@@ -203,26 +314,25 @@ def run(dataset, db_path, rise, out):
         for detector in make_detectors(seed=int(held_out)):
             judged = test[["run", "time", "pkts_per_s", "kind"]].join(verdicts(detector, train, test))
             for name, wait in replays_of(detector.name):
-                for r, windows in judged.groupby("run"):
-                    if r in missing:
-                        continue
-                    t0, events = meta[r]["start_time"], meta[r]["scenario"].get("events") or []
-                    kinds = dict(zip(windows["time"], windows["kind"]))
-                    made, alarmed = replay(windows, polls[r], quietest, wait, rise, poll_s)
-                    for b in made:
-                        b.update(detector=name, run=r, seed=held_out, t=b["at"] - t0, lifted_t=b["lifted"] - t0,
-                                 who=who(b["at"] - t0, b["ip"], events), during=DURING.get(kinds.get(b["at"]), "calm"))
-                    blocks += made
-                    attacks += [{"detector": name, "run": r, "seconds": s} for s in time_to_block(made, events)]
-                    seen = crowd_alarms.setdefault(name, [0, 0])
-                    seen[0] += sum(kinds.get(t) == "crowd" for t in alarmed)
-                    seen[1] += int((windows["kind"] == "crowd").sum())
+                for memory in MEMORIES if name == LIVE else (USUAL_POLLS,):
+                    for r, windows in judged.groupby("run"):
+                        if r in missing:
+                            continue
+                        made, found, crowd = replay_run(windows, polls[r], meta[r], quietest, wait, rise, poll_s,
+                                                        memory)
+                        tag = {"detector": name, "memory": memory, "run": r}
+                        blocks += [{**b, **tag, "seed": held_out} for b in made]
+                        attacks += [{**a, **tag} for a in found]
+                        if memory == USUAL_POLLS:  # the same alarms with every memory: count them once
+                            seen = crowd_alarms.setdefault(name, [0, 0])
+                            seen[0], seen[1] = seen[0] + crowd[0], seen[1] + crowd[1]
         print(f"  seed {held_out} done", flush=True)
 
-    blocks, attacks = pd.DataFrame(blocks), pd.DataFrame(attacks)
-    print_summary(summary(blocks, attacks, crowd_alarms, runs), runs)
-    blocks.drop(columns=["key"], errors="ignore").to_csv(out / "e3_blocks.csv", index=False)
-    print(f"\nEvery block: {out / 'e3_blocks.csv'}")
+    blocks, attacks = pd.DataFrame(blocks, columns=BLOCK_COLUMNS), pd.DataFrame(attacks, columns=ATTACK_COLUMNS)
+    print_findings(blocks, attacks, crowd_alarms, runs)
+    blocks.drop(columns=["key"]).to_csv(out / "e3_blocks.csv", index=False)
+    attacks.to_csv(out / "e3_attacks.csv", index=False)
+    print(f"\nEvery block and every attack: {out / 'e3_blocks.csv'} and {out / 'e3_attacks.csv'}")
 
 
 if __name__ == "__main__":

@@ -80,6 +80,19 @@ def test_polls_during_an_alarm_or_a_block_do_not_count_toward_the_usual_rate():
     assert [s["ip"] for s in blocker.suspects(known, now=34.0 + HOLD_S)] == ["10.0.0.5"]  # still flooding
 
 
+def test_a_shorter_memory_follows_a_host_that_stepped_up_and_a_flood_flagged_late_alike():
+    crowd, flood = hosts((2, 4, "m3", "10.0.0.3")), hosts((3, 2, "m5", "10.0.0.5"))
+    long, short = Blocker(rise=100), Blocker(rise=100, usual_polls=5)
+    for blocker in (long, short):
+        polls(blocker, 2, [{4: 3}] * 15 + [{4: 150}] * 8)               # h3 joins a crowd at 30 s, all calm
+        polls(blocker, 3, [{2: 5}] * 10 + [{2: 900}] * 4, start=50.0)  # h5 floods from 70 s, judged normal
+        polls(blocker, 3, [{2: 900}] * 2, start=78.0, calm=False)      # until 78 s
+    assert long.baseline((2, 4), now=46.0) == 3 and [s["ip"] for s in long.suspects(crowd, now=46.0)] == ["10.0.0.3"]
+    assert short.baseline((2, 4), now=46.0) == 150 and short.suspects(crowd, now=46.0) == []
+    assert long.baseline((3, 2), now=80.0) == 5 and [s["ip"] for s in long.suspects(flood, now=80.0)] == ["10.0.0.5"]
+    assert short.baseline((3, 2), now=80.0) == 900 and short.suspects(flood, now=80.0) == []
+
+
 def test_protected_unnamed_blocked_and_unpolled_hosts_are_never_suspects():
     blocker = Blocker(rise=100, protect=["10.0.0.100"])
     polls(blocker, 5, [{2: 0, 3: 0}] * 5 + [{2: 3000, 3: 3000}])

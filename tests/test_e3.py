@@ -117,3 +117,78 @@ def test_the_summary_counts_bystanders_per_run_by_when(capsys):
     assert "1 of 2" in printed and entropy[0][1:5] == ["1", "of", "1", "5.0"]
     e3.print_summary(table.assign(seconds_to_block=np.nan), runs=2)
     assert [line.split()[4] for line in capsys.readouterr().out.splitlines() if line.startswith("entropy")] == ["-"]
+
+
+def test_a_shorter_memory_spares_a_crowd_s_latecomer_but_misses_a_flood_flagged_late():
+    latecomer, flood = set(np.arange(50.0, 82.0, 2.0)), set(np.arange(60.0, 82.0, 2.0))  # from 49.9 and 59.9 s
+
+    def blocked(flags, **senders):
+        windows, polls = run(flags, **senders)
+        return {m: [b["ip"] for b in e3.replay(windows, polls, quietest=300.0, wait=True, usual_polls=m)[0]]
+                for m in (15, 5)}
+
+    assert blocked({t: 0.9 for t in (62.0, 64.0, 66.0)}, h5=flood, h6=latecomer) == {
+        15: ["10.0.0.5", "10.0.0.6"], 5: ["10.0.0.5"]}  # h6 had sent 20 packets/s until 14 s before the alarm
+    assert blocked({t: 0.9 for t in (70.0, 72.0, 74.0)}, h5=flood) == {15: ["10.0.0.5"], 5: []}  # flagged 10 s in
+
+
+def test_an_attack_had_the_alarm_on_if_an_alarm_window_overlapped_it():
+    events = [{"start": 28, "end": 40, "attack": "syn", "from": ["h5"], "rate": 100},
+              {"start": 50, "end": 60, "flash_crowd": {"hosts": ["h6"], "rate": 10}},
+              {"start": 70, "end": 80, "attack": "icmp", "from": ["h9", "h12"], "rate": 30}]
+    assert e3.alarm_during([30.0, 55.0], events) == [True, False]
+    assert e3.alarm_during([28.0, 42.0, 70.0], events) == [False, False]  # windows ending at a start, starting at an end
+    assert e3.alarm_during([41.9, 81.5], events) == [True, True]
+    assert e3.alarm_during([81.5], events, poll_s=1.0) == [False, False]
+    assert [e3.attack_name("stealth", e) for e in events if "attack" in e] == [
+        "stealth's syn at 28 s from h5, 100 packets/s", "stealth's icmp at 70 s from h9, h12, 30 packets/s each"]
+
+
+def test_a_run_s_replay_tells_whose_hosts_were_blocked_each_attack_s_fate_and_the_crowd_s_alarms():
+    windows, polls = run({**ATTACK, **CROWD}, h5=FLOOD, h6=SURGE)
+    kinds = {30.0: "straddle", 60.0: "crowd", 62.0: "crowd", 64.0: "crowd", 66.0: "crowd"}
+    windows = windows.assign(kind=[kinds.get(t - T0, "attack" if 32 <= t - T0 <= 40 else "calm")
+                                   for t in windows["time"]])
+    events = [{"start": 28, "end": 40, "attack": "syn", "from": ["h5"], "rate": 900},
+              {"start": 58, "end": 66, "flash_crowd": {"hosts": ["h6"], "rate": 10}},
+              {"start": 70, "end": 76, "attack": "icmp", "from": ["h9"], "rate": 30}]
+    made, attacks, crowd = e3.replay_run(windows, polls, {"start_time": T0, "scenario": {"name": "smoke", "events": events}},
+                                         quietest=300.0, wait=False)
+    assert [(b["ip"], b["t"], b["who"], b["during"]) for b in made] == [
+        ("10.0.0.5", 32.0, "attacker", "an attack"), ("10.0.0.6", 62.0, "bystander", "flash crowd")]
+    assert made[0]["lifted_t"] == pytest.approx(43.9)
+    assert attacks[0] == {"attack": "smoke's syn at 28 s from h5, 900 packets/s", "seconds": 4.0, "alarmed": True}
+    assert attacks[1]["attack"].startswith("smoke's icmp") and np.isnan(attacks[1]["seconds"]) and not attacks[1]["alarmed"]
+    assert crowd == (1, 4)  # the alarm was on in 1 of the 4 crowd windows: at 62 s
+
+
+def test_the_findings_split_missed_attacks_by_the_alarm_and_compare_memories(capsys):
+    syn, icmp = "smoke's syn at 28 s from h5, 900 packets/s", "stealth's icmp at 190 s from h9, h12, 30 packets/s each"
+    attacks = pd.DataFrame([("threshold", 15, "r1", syn, 3.0, True), ("threshold", 15, "r1", icmp, np.nan, False)]
+                           + [(e3.LIVE, memory, r, attack, seconds, alarmed) for memory, r, attack, seconds, alarmed in (
+                               (15, "r1", syn, 4.0, True), (15, "r1", icmp, np.nan, True), (15, "r2", syn, 2.0, True),
+                               (15, "r2", icmp, np.nan, False), (15, "r3", syn, 1.0, True), (15, "r3", icmp, 5.0, True),
+                               (5, "r1", syn, np.nan, True), (5, "r1", icmp, 6.0, True), (5, "r2", syn, 2.0, True),
+                               (5, "r2", icmp, np.nan, False), (5, "r3", syn, 1.0, True), (5, "r3", icmp, 5.0, True))],
+                           columns=e3.ATTACK_COLUMNS)
+    now = attacks[attacks["memory"] == 15]
+    assert e3.missed(now).values.tolist() == [["threshold", 0, 1], [e3.LIVE, 1, 1]]
+    assert e3.misses_of(now, e3.LIVE) == [(icmp, 2, 3, 1)]  # missed in r1 with the alarm on, and in r2
+    assert e3.memory_changes(attacks) == [(5, "lost", syn, 1), (5, "gained", icmp, 1)]
+    blocks = pd.DataFrame([{"detector": e3.LIVE, "memory": 15, "who": "bystander", "during": "flash crowd"},
+                           {"detector": e3.LIVE, "memory": 5, "who": "bystander", "during": "an attack"},
+                           {"detector": e3.LIVE, "memory": 5, "who": "attacker", "during": "an attack"}],
+                          columns=e3.BLOCK_COLUMNS)
+    e3.print_findings(blocks, attacks, {"threshold": (1, 10), e3.LIVE: (0, 10)}, runs=3)
+    said = [line.split() for line in capsys.readouterr().out.splitlines()]
+    assert ["threshold", "1", "of", "2", "3.0", "0.00", "0.00", "0.00", "0.00", "10%"] in said
+    assert ["online", "+", "anomaly,", "v2", "wait", "4", "of", "6", "3.0", "0.00", "0.33", "0.00", "0.00", "0%"] in said
+    assert ["threshold", "0", "1"] in said and ["online", "+", "anomaly,", "v2", "wait", "1", "1"] in said
+    assert ["15", "calm", "polls", "(as", "now)", "4", "of", "6", "3.0", "0.00", "0.33", "0.00", "0.00"] in said
+    assert ["5", "calm", "polls", "4", "of", "6", "3.5", "0.00", "0.00", "0.00", "0.33"] in said
+    out = "\n".join(" ".join(words) for words in said)
+    assert f"{icmp}: in 2 of 3 runs, with the alarm on in 1 of them" in out
+    assert f"5 calm polls: lost {syn}, in 1 run" in out and f"5 calm polls: gained {icmp}, in 1 run" in out
+    e3.print_findings(blocks, now.assign(seconds=1.0), {}, runs=3)
+    out = capsys.readouterr().out
+    assert "never got blocked:\n  none\n" in out and "  none: every memory blocked the same attacks" in out
