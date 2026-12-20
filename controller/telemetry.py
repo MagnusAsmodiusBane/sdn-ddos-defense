@@ -81,6 +81,12 @@ class Telemetry(app_manager.OSKenApp):
             self.logger.info("while the alarm is on, blocking at its own port any host sending %.0f packets/s or "
                              "more over its usual rate; never %s", self.blocker.rise,
                              ", ".join(sorted(self.blocker.protect)) or "no host")
+        self.store.add_session({  # so each run can be matched with the defense it ran under
+            "time": time.time(), "poll": self.poll_s, "model": os.environ.get("DETECTOR_MODEL", ""),
+            "switch": self.detector.switch if self.detector else 0, "respond": "block" if self.blocker else "",
+            "rise": self.blocker.rise if self.blocker else 0.0,
+            "protect": ",".join(sorted(self.blocker.protect)) if self.blocker else "",
+            "packet_in_cap": float(os.environ.get("PACKET_IN_CAP") or 0)})
         hub.spawn(self.poll_loop)
 
     @set_ev_cls(ofp_event.EventOFPStateChange, [MAIN_DISPATCHER, DEAD_DISPATCHER])
