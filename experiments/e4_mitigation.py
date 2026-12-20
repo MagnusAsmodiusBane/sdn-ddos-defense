@@ -6,7 +6,9 @@ Give batch folders, or run folders. Each run is matched with the controller sett
 force when it started (data/telemetry.sqlite keeps them), so its arm is what the
 controller really did, whatever the folder is called. For each part of the scenario
 (calm, each attack, the flash crowd, and the 10 s after each attack) the tables show,
-as the mean over each arm's runs:
+as the mean over each arm's runs. A flash crowd's part leaves out any attack inside it,
+and the 10 s after one: those are parts of their own, as the live check counts them.
+
   - web: the share of the steady web clients' requests that succeeded, and the 95th
     percentile time of those that did
   - UDP: the share of UDP requests answered
@@ -90,16 +92,20 @@ def overlap(intervals, holes):
 
 def parts_of(scenario, stretches, t0):
     """The scenario's parts: (name, [(start, end) in s from the start], event). Normal traffic splits
-    into calm, first, and the AFTERMATH_S after each attack, last, as ml/scoring.py splits it."""
+    into calm, first, and the AFTERMATH_S after each attack, last, as ml/scoring.py splits it. A flash
+    crowd is its normal traffic alone: an attack inside it, and the seconds after, belong to those."""
     normal = [(s["start"] - t0, s["end"] - t0) for s in stretches if s["label"] == "normal" and not s["tag"]]
+    crowded = [(s["start"] - t0, s["end"] - t0) for s in stretches if s["label"] == "normal" and s["tag"]]
     events = scenario.get("events") or []
     after = [(e["end"], e["end"] + AFTERMATH_S) for e in events if "attack" in e]
     names = [e.get("attack", "flash crowd") for e in events]
     repeated = Counter(names)
     return ([("calm", subtract(normal, after), None)]
-            + [(name + (f" {e['start']}-{e['end']} s" if repeated[name] > 1 else ""), [(e["start"], e["end"])], e)
+            + [(name + (f" {e['start']}-{e['end']} s" if repeated[name] > 1 else ""),
+                [(e["start"], e["end"])] if "attack" in e
+                else subtract(overlap(crowded, [(e["start"], e["end"])]), after), e)
                for name, e in zip(names, events)]
-            + [("after an attack", overlap(normal, after), None)])
+            + [("after an attack", sorted(overlap(normal + crowded, after)), None)])
 
 
 def inside(t, intervals):

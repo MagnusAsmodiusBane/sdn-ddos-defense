@@ -175,6 +175,17 @@ def test_normal_traffic_splits_into_calm_and_the_seconds_after_attacks():
     assert e4.subtract([(0, 100)], [(10, 20), (90, 120)]) == [(0, 10), (20, 90)]
 
 
+def test_an_attack_inside_a_flash_crowd_and_the_seconds_after_it_are_not_the_crowd_s():
+    events = [{"start": 10, "end": 50, "flash_crowd": {"hosts": ["h1", "h2"], "rate": 10}},
+              {"start": 20, "end": 30, "attack": "icmp", "from": ["h12"], "rate": 300}]
+    stretches = [{"start": T0 + a, "end": T0 + b, "label": label, "tag": tag} for a, b, label, tag in (
+        (0, 10, "normal", ""), (10, 20, "normal", "flash_crowd"), (20, 30, "icmp", "flash_crowd"),
+        (30, 50, "normal", "flash_crowd"), (50, 60, "normal", ""))]
+    parts = {name: intervals for name, intervals, _ in e4.parts_of({"events": events}, stretches, T0)}
+    assert parts == {"calm": [(0, 10), (50, 60)], "flash crowd": [(10, 20), (40, 50)], "icmp": [(20, 30)],
+                     "after an attack": [(30, 40)]}
+
+
 def test_lab_host_names(tmp_path):
     assert [e4.host_name(ip) for ip in ("10.0.0.5", "10.0.0.12", "10.0.0.100", "10.0.0.101")] == [
         "h5", "h12", "web", "udpsvc"]
