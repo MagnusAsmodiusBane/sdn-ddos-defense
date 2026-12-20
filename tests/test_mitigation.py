@@ -2,6 +2,7 @@
 (controller/store.py) and the live check's list of blocks (ml/live_check.py)."""
 import sqlite3
 
+import pytest
 from os_ken.ofproto import ofproto_v1_3, ofproto_v1_3_parser
 
 from controller.mitigation import (BLOCK_COOKIE, BLOCK_PRIORITY, HOLD_S, QUIET_POLLS, RECENT_S, USUAL_POLLS, Blocker,
@@ -110,6 +111,18 @@ def test_the_memory_is_kept_in_seconds_so_any_poll_interval_still_finds_a_usual_
     polls(few, 3, [{2: 5}] * 60 + [{2: 900}], every=1.0)
     polls(few, 3, [{2: 900}] * 2, start=61.0, every=1.0, calm=False)
     assert few.baseline((3, 2), 62.0) is None and few.suspects(flood, 62.0, 1.0) == []
+
+
+def test_a_host_is_judged_over_about_its_last_2_s_so_a_one_second_burst_is_not_a_rise():
+    both = hosts((2, 2, "m1", "10.0.0.1"), (4, 5, "m12", "10.0.0.12"))
+    blocker = Blocker(rise=100, usual_polls=usual_polls_for(1.0))  # polled every second
+    polls(blocker, 2, [{2: 113}] * 30, every=1.0)                        # h1, a busy crowd client
+    polls(blocker, 2, [{2: 238}], start=30.0, every=1.0, calm=False)    # bursts for one second, in an alarm
+    polls(blocker, 4, [{5: 0}] * 29, every=1.0)                          # h12, quiet
+    polls(blocker, 4, [{5: 300}] * 2, start=29.0, every=1.0, calm=False)  # floods from 29 s
+    assert blocker.rate((2, 2), 1.0) == pytest.approx((113 + 238) / 2) and blocker.rate((4, 5), 1.0) == 300
+    assert [(s["ip"], s["rate"]) for s in blocker.suspects(both, 30.0, 1.0)] == [("10.0.0.12", 300)]
+    assert [s["ip"] for s in blocker.suspects(both, 30.0, 2.0)] == ["10.0.0.12", "10.0.0.1"]  # a 2 s poll: one
 
 
 def test_protected_unnamed_blocked_and_unpolled_hosts_are_never_suspects():

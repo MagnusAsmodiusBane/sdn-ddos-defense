@@ -18,7 +18,9 @@ polls of about the last 14 s (--usual-s): 14 polls at 1 s, 7 at 2 s. With 30 s, 
 that had joined a flash crowd 15 s before still looked quiet, so an attack hidden
 in the crowd got it blocked with the attacker; replayed over dataset v1 (E3), 14 s
 spared every such client and lost no attack. It is kept in seconds, so polling
-faster or slower (E5) doesn't change how far back it looks.
+faster or slower (E5) doesn't change how far back it looks. For the same reason a
+host's rate now is its mean over about the last 2 s: polling every second, a busy
+crowd client's one-second burst got it blocked during an attack in the crowd.
 
 A block lasts as long as the host keeps it up: the port still counts what
 arrives, and once the host is back under its usual rate plus --rise for two
@@ -58,6 +60,7 @@ USUAL_S = 14                 # a host's usual rate is the median of its calm pol
 MIN_POLLS = 3                # and it needs at least this many of them
 RECENT_S = 6                 # leaving out the last seconds, which an attack not yet flagged may fill
 QUIET_POLLS = 2              # polls in a row back under the rise that lift a block
+RATE_S = 2                   # a host's rate now is its mean over about these last seconds of polls
 STARTED_KEPT = 256           # the new flows remembered per port, for telling what a spoofed flood is
 KNOWN_ATTACK = 0.5           # the forest's probability at which it flags a window itself (ml/detectors.py)
 
@@ -107,6 +110,7 @@ class Blocker:
         self.rise, self.protect, self.targeted = rise, {ip for ip in protect if ip}, targeted
         self.usual_polls = usual_polls
         self.latest = {}   # (dpid, port) -> (time, packets/s arriving) at its switch's last poll
+        self.recent = {}   # (dpid, port) -> packets/s arriving at its switch's last few polls
         self.usual = {}    # (dpid, port) -> its last usual_polls calm polls: (time, packets/s arriving)
         self.blocked = {}  # (dpid, port) -> the suspect it blocked, with since and quiet
         self.flows = {}    # dpid -> {(source, destination, protocol): packets/s} of its IPv4 rules, last poll
@@ -119,6 +123,7 @@ class Blocker:
         for port, rate in rates.items():
             key, arriving = (dpid, port), rate["rx_packets"]
             self.latest[key] = (now, arriving)
+            self.recent.setdefault(key, deque(maxlen=8)).append(arriving)
             block = self.blocked.get(key)
             if block is None:
                 if calm:
@@ -155,6 +160,12 @@ class Blocker:
             return unknown.most_common(1)[0][0]
         return None
 
+    def rate(self, key, poll_s=2.0):
+        """A port's packets/s now: the mean of its last polls that make about RATE_S seconds, at
+        least one. Over a single 1 s poll, a busy host's bursts would look like a rise."""
+        polls = max(1, round(RATE_S / poll_s))
+        return statistics.fmean(list(self.recent[key])[-polls:])
+
     def baseline(self, key, now):
         """A port's usual packets/s, the median of its calm polls before the last few seconds, or
         None while it has fewer than MIN_POLLS of them."""
@@ -169,10 +180,10 @@ class Blocker:
             ip = hosts.ips.get(mac)
             if ip is None or ip in self.protect or key in self.blocked or key not in self.latest:
                 continue
-            t, arriving = self.latest[key]
-            baseline = self.baseline(key, now)
+            t, baseline = self.latest[key][0], self.baseline(key, now)
             if now - t > 2 * poll_s or baseline is None:
                 continue  # no fresh rate to judge, or no usual rate to judge it against
+            arriving = self.rate(key, poll_s)
             if arriving >= baseline + self.rise:
                 found.append({"key": key, "mac": mac, "ip": ip, "rate": arriving, "baseline": baseline})
         return sorted(found, key=lambda s: s["rate"] - s["baseline"], reverse=True)
