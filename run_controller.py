@@ -17,6 +17,10 @@ Response options (need --model):
     --respond block  while the alarm is on, block the hosts behind it at their own port
     --rise N         a host is behind the alarm if it sends N packets/s or more over its usual rate (default 100)
     --protect IPS    hosts never blocked, comma-separated (default 10.0.0.100,10.0.0.101: web and udpsvc)
+
+Protection options:
+    --packet-in-cap N  each switch sends the controller at most N packet-ins a second and drops the rest
+                       (default 0: no cap)
 """
 import argparse
 import logging
@@ -47,6 +51,7 @@ def main() -> None:
     options.add_argument("--respond", choices=["block"])
     options.add_argument("--rise", type=float, default=100.0)
     options.add_argument("--protect", default="10.0.0.100,10.0.0.101")
+    options.add_argument("--packet-in-cap", type=float, default=0.0)
     mine, rest = options.parse_known_args()
     if mine.respond and not mine.model:
         raise SystemExit("--respond needs --model: blocks follow the detector's alarms")
@@ -61,6 +66,7 @@ def main() -> None:
         os.environ["DETECTOR_MODEL"] = mine.model
         os.environ["DETECT_SWITCH"] = str(mine.detect_switch)
     os.environ.pop("RESPOND", None)
+    os.environ["PACKET_IN_CAP"] = str(max(mine.packet_in_cap, 0.0))  # controller/app.py reads it
     if mine.respond:
         os.environ.update(RESPOND=mine.respond, RISE=str(mine.rise), PROTECT=mine.protect)
 

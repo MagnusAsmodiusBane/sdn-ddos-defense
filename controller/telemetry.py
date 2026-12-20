@@ -24,7 +24,7 @@ from os_ken.controller.handler import DEAD_DISPATCHER, MAIN_DISPATCHER, set_ev_c
 from os_ken.lib import hub
 from os_ken.ofproto import ofproto_v1_3
 
-from controller import features
+from controller import features, packet_in_cap
 from controller.mitigation import Blocker, block_rule, unblock_rule
 from controller.store import Store
 
@@ -59,6 +59,8 @@ class Telemetry(app_manager.OSKenApp):
         self.pending = {}     # dpid -> the poll still waiting for replies
         self.previous = {}    # dpid -> the last complete snapshot
         self.latest = {}      # dpid -> the last feature row, for the summary line
+        self.meter_drops = {}  # dpid -> (time, packets its packet-in meter has dropped so far), with a cap
+        self.drops_seen = {}   # dpid -> the same, as of the last summary line
         self.cpu = 0.0        # the controller's CPU use, as a share of one core
         self.detector = None
         if path := os.environ.get("DETECTOR_MODEL"):
@@ -92,7 +94,7 @@ class Telemetry(app_manager.OSKenApp):
             elif self.datapaths.get(dp.id) is dp:
                 del self.datapaths[dp.id]
             # A switch that (re)connects starts its counters from zero.
-            for table in (self.pending, self.previous, self.latest):
+            for table in (self.pending, self.previous, self.latest, self.meter_drops, self.drops_seen):
                 table.pop(dp.id, None)
         what = "connected" if ev.state == MAIN_DISPATCHER else "disconnected"
         if self.detector and dp.id == self.detector.switch:
@@ -131,6 +133,9 @@ class Telemetry(app_manager.OSKenApp):
                                    "flows": [], "ports": [], "done": set()}
         dp.send_msg(flows)
         dp.send_msg(ports)
+        switch = app_manager.lookup_service_brick("LearningSwitch")
+        if switch and dp.id in switch.capped:
+            dp.send_msg(packet_in_cap.stats_request(dp))
 
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def on_flow_stats(self, ev):
@@ -140,6 +145,13 @@ class Telemetry(app_manager.OSKenApp):
     def on_port_stats(self, ev):
         highest = ev.msg.datapath.ofproto.OFPP_MAX  # leaves out the switch's internal LOCAL port
         self.collect(ev.msg, [port_entry(s) for s in ev.msg.body if s.port_no <= highest])
+
+    @set_ev_cls(ofp_event.EventOFPMeterStatsReply, MAIN_DISPATCHER)
+    def on_meter_stats(self, ev):
+        for stats in ev.msg.body:
+            if stats.meter_id == packet_in_cap.PACKET_IN_METER:
+                with self.lock:
+                    self.meter_drops[ev.msg.datapath.id] = (time.time(), packet_in_cap.dropped(stats))
 
     def collect(self, msg, entries):
         """Add one reply (or one part of a long reply) to the switch's poll."""
@@ -215,6 +227,7 @@ class Telemetry(app_manager.OSKenApp):
     def log_summary(self):
         with self.lock:
             rows = dict(self.latest)
+            drops = dict(self.meter_drops)
         if not rows:
             return
         rules = sum(r["active_flows"] for r in rows.values())
@@ -226,5 +239,12 @@ class Telemetry(app_manager.OSKenApp):
             alarm = f" | ALARM at s{self.detector.switch} for {time.time() - self.detector.alarm_since:.0f} s"
         if self.blocker and self.blocker.blocked:
             alarm += " | blocking " + ", ".join(sorted(block["ip"] for block in self.blocker.blocked.values()))
+        cut = []
+        for dpid, (t, dropped) in sorted(drops.items()):
+            seen, self.drops_seen[dpid] = self.drops_seen.get(dpid), (t, dropped)
+            if seen and dropped > seen[1] and t > seen[0]:
+                cut.append(f"s{dpid} {(dropped - seen[1]) / (t - seen[0]):.0f}")
+        if cut:
+            alarm += " | packet-ins dropped/s: " + ", ".join(cut)
         self.logger.info("%d rules (%.1f new/s), %.0f packet-ins/s, CPU %.0f%% | packets/s: %s%s",
                          rules, new, packet_ins, 100 * self.cpu, rates, alarm)

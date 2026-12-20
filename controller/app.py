@@ -10,14 +10,18 @@
 - A switch that connects starts from an empty table: one reconnecting to a
   restarted controller keeps rules this controller knows nothing about.
 - Phase 5: it also notes where each host joins the network and its IP address,
-  for blocking (controller/mitigation.py).
+  for blocking (controller/mitigation.py), and with --packet-in-cap it caps the
+  packet-ins each switch sends (controller/packet_in_cap.py).
 """
+import os
+
 from os_ken.base import app_manager
 from os_ken.controller import ofp_event
 from os_ken.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, set_ev_cls
 from os_ken.lib.packet import arp, ether_types, ethernet, ipv4
 from os_ken.ofproto import ofproto_v1_3
 
+from controller import packet_in_cap
 from controller.mitigation import Hosts
 
 PRIORITY_TABLE_MISS = 0
@@ -33,19 +37,41 @@ class LearningSwitch(app_manager.OSKenApp):
         self.mac_to_port: dict[int, dict[str, int]] = {}
         self.errors: dict[tuple[int, int], int] = {}
         self.hosts = Hosts()
+        self.cap = float(os.environ.get("PACKET_IN_CAP") or 0)  # packet-ins a second per switch; 0 for no cap
+        self.capped = set()  # the switches whose table-miss rule goes through the packet-in meter
 
     @set_ev_cls(ofp_event.EventOFPSwitchFeatures, CONFIG_DISPATCHER)
     def on_switch_features(self, ev):
         dp = ev.msg.datapath
         parser, ofp = dp.ofproto_parser, dp.ofproto
         self.hosts.forget(dp.id)
+        self.capped.discard(dp.id)
         # Empty the table, so each host's first packet comes to the controller from its own switch.
         dp.send_msg(parser.OFPFlowMod(datapath=dp, table_id=ofp.OFPTT_ALL, command=ofp.OFPFC_DELETE,
                                       out_port=ofp.OFPP_ANY, out_group=ofp.OFPG_ANY, match=parser.OFPMatch()))
         # Table-miss rule: send the whole packet to the controller.
         actions = [parser.OFPActionOutput(ofp.OFPP_CONTROLLER, ofp.OFPCML_NO_BUFFER)]
         self.add_flow(dp, PRIORITY_TABLE_MISS, parser.OFPMatch(), actions, idle_timeout=0)
+        if self.cap:
+            dp.send_msg(packet_in_cap.features_request(dp))  # the cap goes on once the switch says it can meter
         self.logger.info("switch %016x connected", dp.id)
+
+    @set_ev_cls(ofp_event.EventOFPMeterFeaturesStatsReply, [CONFIG_DISPATCHER, MAIN_DISPATCHER])
+    def on_meter_features(self, ev):
+        dp = ev.msg.datapath
+        features = ev.msg.body[0] if ev.msg.body else None
+        if not (self.cap and features):
+            return
+        if not packet_in_cap.meters_ok(features, dp.ofproto):
+            self.logger.warning("s%d can't meter packets per second (max_meter %d, band types %#x, capabilities %#x), "
+                                "so its packet-ins aren't capped", dp.id, features.max_meter, features.band_types,
+                                features.capabilities)
+            return
+        for msg in (packet_in_cap.delete_meters(dp), packet_in_cap.add_meter(dp, self.cap),
+                    packet_in_cap.capped_table_miss(dp)):
+            dp.send_msg(msg)
+        self.capped.add(dp.id)
+        self.logger.info("s%d sends the controller at most %.0f packet-ins/s", dp.id, self.cap)
 
     @set_ev_cls(ofp_event.EventOFPPacketIn, MAIN_DISPATCHER)
     def on_packet_in(self, ev):

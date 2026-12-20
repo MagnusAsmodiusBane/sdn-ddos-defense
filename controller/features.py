@@ -28,7 +28,7 @@ COLUMNS = [
     "busiest_port_share",
     "active_flows",          # IPv4 forwarding rules on the switch
     "new_flows_per_s",       # rules installed since the last poll: spoofed floods make many
-    "packet_ins_per_s",      # packets the switch sent to the controller: load on the controller itself
+    "packet_ins_per_s",      # packets matching no rule, sent to the controller unless a cap drops them
     "median_pkts_per_flow",  # spoofed floods give 1 or 2 packets per rule
     "two_way_share",         # share of packets on rules whose reverse rule is also busy
     "src_entropy",           # how spread out the senders' packets are, in bits
@@ -51,10 +51,12 @@ def flow_key(flow):
 
 
 def table_misses(snapshot):
-    """Packets the switch has sent to the controller, as counted by its table-miss rule.
+    """Packets that matched no rule, as counted by the switch's table-miss rule.
 
-    Counting at the switch is right even when the controller falls behind,
-    which a count of the packet-ins the controller has handled is not.
+    Each goes to the controller, unless --packet-in-cap has the switch drop it;
+    the rule counts it either way (controller/packet_in_cap.py). Counting at the
+    switch is right even when the controller falls behind, which a count of the
+    packet-ins the controller has handled is not.
     """
     return sum(f["packets"] for f in snapshot["flows"] if f["priority"] == TABLE_MISS_PRIORITY)
 
