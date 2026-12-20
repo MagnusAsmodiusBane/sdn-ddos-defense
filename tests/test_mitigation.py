@@ -5,7 +5,7 @@ import sqlite3
 from os_ken.ofproto import ofproto_v1_3, ofproto_v1_3_parser
 
 from controller.mitigation import (BLOCK_COOKIE, BLOCK_PRIORITY, HOLD_S, QUIET_POLLS, RECENT_S, USUAL_POLLS, Blocker,
-                                   Hosts, block_rule, ready, unblock_rule, what)
+                                   Hosts, block_rule, ready, unblock_rule, usual_polls_for, what)
 from controller.store import ACTION_COLUMNS, Store
 from ml.live_check import blocks, host_ip
 
@@ -93,6 +93,23 @@ def test_a_shorter_memory_follows_a_host_that_stepped_up_and_a_flood_flagged_lat
     assert short.baseline((3, 2), now=80.0) == 900 and short.suspects(flood, now=80.0) == []
     assert usual.usual_polls == USUAL_POLLS == 7 and usual.suspects(crowd, now=46.0) == []  # spares h3, yet
     assert [s["ip"] for s in usual.suspects(flood, now=80.0)] == ["10.0.0.5"]  # still holds a flood flagged 8 s in
+
+
+def test_the_memory_is_kept_in_seconds_so_any_poll_interval_still_finds_a_usual_rate():
+    assert [usual_polls_for(p) for p in (1.0, 2.0, 5.0)] == [14, 7, 4]  # 14 s, 14 s, and 20 s, one poll to spare
+    assert usual_polls_for(1.0, usual_s=5) == 8 and usual_polls_for(2.0, usual_s=30) == 15
+    flood = hosts((3, 2, "m5", "10.0.0.5"))
+    for every in (1.0, 5.0):  # h5 sends 5 packets/s for a minute, then floods, flagged from its second poll
+        blocker, calm = Blocker(rise=100, usual_polls=usual_polls_for(every)), int(60 / every)
+        polls(blocker, 3, [{2: 5}] * calm + [{2: 900}], every=every)
+        polls(blocker, 3, [{2: 900}] * 2, start=(calm + 1) * every, every=every, calm=False)
+        now = (calm + 2) * every
+        assert blocker.baseline((3, 2), now) == 5
+        assert [s["ip"] for s in blocker.suspects(flood, now, every)] == ["10.0.0.5"]
+    few = Blocker(rise=100, usual_polls=5)  # 5 polls at 1 s: once the last 6 s are left out, too few remain
+    polls(few, 3, [{2: 5}] * 60 + [{2: 900}], every=1.0)
+    polls(few, 3, [{2: 900}] * 2, start=61.0, every=1.0, calm=False)
+    assert few.baseline((3, 2), 62.0) is None and few.suspects(flood, 62.0, 1.0) == []
 
 
 def test_protected_unnamed_blocked_and_unpolled_hosts_are_never_suspects():

@@ -14,10 +14,11 @@ flagged. Polls during an alarm, or while the host is blocked, tell of the
 attack, not of the host. Until a host has a few such polls it has no usual
 rate, and it isn't blocked: when the traffic has only just started, every host
 that started sending would look as if it rose. The usual rate comes from the
-last 7 such polls, about 14 s (--usual-polls). With 15, a client that had joined
-a flash crowd 15 s before still looked quiet, so an attack hidden in the crowd
-got it blocked with the attacker; replayed over dataset v1 (E3), 7 polls spared
-every such client and lost no attack.
+polls of about the last 14 s (--usual-s): 7 polls at 2 s. With 30 s, a client
+that had joined a flash crowd 15 s before still looked quiet, so an attack hidden
+in the crowd got it blocked with the attacker; replayed over dataset v1 (E3), 14 s
+spared every such client and lost no attack. It is kept in seconds, so polling
+faster or slower (E5) doesn't change how far back it looks.
 
 A block lasts as long as the host keeps it up: the port still counts what
 arrives, and once the host is back under its usual rate plus --rise for two
@@ -46,18 +47,28 @@ os-ken stays out of this file, so tests can drive it.
     the forest's probability at 0.77 or more; the flash crowd's single false
     alarm window had it at 0.02, and blocked 3 or 4 crowd hosts.
 """
+import math
 import statistics
 from collections import Counter, deque
 
 BLOCK_PRIORITY = 30          # above the forwarding rules (10) and the table-miss rule (0)
 BLOCK_COOKIE = 0xB10C        # marks the block rules, so removing one can't touch another rule
 HOLD_S = 300                 # a block's hard timeout: how long it can outlive the controller
-USUAL_POLLS = 7              # a host's usual rate is the median of this many of its last calm polls,
+USUAL_S = 14                 # a host's usual rate is the median of its calm polls of about these last seconds,
 MIN_POLLS = 3                # and it needs at least this many of them
 RECENT_S = 6                 # leaving out the last seconds, which an attack not yet flagged may fill
 QUIET_POLLS = 2              # polls in a row back under the rise that lift a block
 STARTED_KEPT = 256           # the new flows remembered per port, for telling what a spoofed flood is
 KNOWN_ATTACK = 0.5           # the forest's probability at which it flags a window itself (ml/detectors.py)
+
+
+def usual_polls_for(poll_s, usual_s=USUAL_S):
+    """How many calm polls a host's usual rate comes from when polling every poll_s: usual_s worth,
+    but never so few that leaving out the last RECENT_S could leave it under MIN_POLLS (one to spare)."""
+    return max(round(usual_s / poll_s), MIN_POLLS + math.ceil(RECENT_S / poll_s) - 1)
+
+
+USUAL_POLLS = usual_polls_for(2.0)  # 7, at the 2 s polls of dataset v1 that E3 replays
 IPV4 = 0x0800
 PROTOCOLS = {1: "icmp", 6: "tcp", 17: "udp"}
 

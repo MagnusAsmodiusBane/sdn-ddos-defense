@@ -25,7 +25,7 @@ from os_ken.lib import hub
 from os_ken.ofproto import ofproto_v1_3
 
 from controller import features, packet_in_cap
-from controller.mitigation import USUAL_POLLS, Blocker, block_rule, ready, unblock_rule, what
+from controller.mitigation import USUAL_S, Blocker, block_rule, ready, unblock_rule, usual_polls_for, what
 from controller.store import Store
 
 SUMMARY_EVERY_S = 10
@@ -80,11 +80,11 @@ class Telemetry(app_manager.OSKenApp):
         if respond in ("block", "targeted"):
             self.blocker = Blocker(float(os.environ.get("RISE", "100")), os.environ.get("PROTECT", "").split(","),
                                    targeted=respond == "targeted",
-                                   usual_polls=int(os.environ.get("USUAL_POLLS", USUAL_POLLS)))
+                                   usual_polls=usual_polls_for(self.poll_s, float(os.environ.get("USUAL_S", USUAL_S))))
             self.logger.info("while the alarm is on, blocking %s at its own port any host sending %.0f packets/s or "
-                             "more over its usual rate (from its last %d calm polls)%s; never %s",
+                             "more over its usual rate (from its last %d calm polls, %.0f s)%s; never %s",
                              "the attack's IPv4 traffic" if self.blocker.targeted else "everything",
-                             self.blocker.rise, self.blocker.usual_polls,
+                             self.blocker.rise, self.blocker.usual_polls, self.blocker.usual_polls * self.poll_s,
                              ", a window later if only the anomaly score flagged the alarm"
                              if self.blocker.targeted else "", ", ".join(sorted(self.blocker.protect)) or "no host")
         self.store.add_session({  # so each run can be matched with the defense it ran under
