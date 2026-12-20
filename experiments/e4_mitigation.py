@@ -42,7 +42,7 @@ from ml.scoring import AFTERMATH_S  # noqa: E402
 
 REQUEST_COLUMNS = ["host", "t", "ok", "latency_ms"]
 FIRST_MEMORY = 15  # the calm polls a host's usual rate came from until E3, before sessions recorded it
-DEFAULT_POLL = 2.0  # seconds between polls, unless an arm's name says otherwise
+FIRST_POLL = 2.0  # seconds between polls until E5 (dataset v1, E1-E4): an arm's name says when a run polled otherwise
 
 
 def runs_in(paths):
@@ -70,14 +70,14 @@ def arm(settings):
     """A short name for what the controller did."""
     if settings is None:
         return "unknown"
-    poll = settings.get("poll") or DEFAULT_POLL
+    poll = settings.get("poll") or FIRST_POLL
     done = [settings["respond"]] if settings["respond"] else []
     if done:  # blocking: and how far back a host's usual rate looked, 15 polls before sessions recorded it
         done[0] += f", {(settings.get('usual_polls') or FIRST_MEMORY) * poll:g} s memory"
     if settings["packet_in_cap"]:
         done.append(f"cap {settings['packet_in_cap']:g}")
     return ((" + ".join(done) or "no defense") + ("" if settings["model"] else ", no detector")
-            + ("" if poll == DEFAULT_POLL else f", polling every {poll:g} s"))
+            + ("" if poll == FIRST_POLL else f", polling every {poll:g} s"))
 
 
 def subtract(intervals, holes):
@@ -190,7 +190,7 @@ def measure_run(run, db):
         theirs = everyone[(everyone["host"] == host_name(b.ip)) & (everyone["t"] >= b.at) & (everyone["t"] < ended)]
         lost += theirs.loc[~theirs["ok"], "t"].tolist()
 
-    found, poll = [], (settings or {}).get("poll") or DEFAULT_POLL
+    found, poll = [], (settings or {}).get("poll") or FIRST_POLL
     for name, intervals, event in parts_of(scenario, read_stretches(run), t0):
         kind = "attack" if event and "attack" in event else "flash crowd" if event else name
         row = {"run": run.name, "scenario": scenario["name"], "seed": scenario["seed"], "arm": arm(settings),

@@ -48,7 +48,7 @@ class Telemetry(app_manager.OSKenApp):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.poll_s = float(os.environ.get("POLL_S", "2"))
+        self.poll_s = float(os.environ.get("POLL_S", "1"))
         self.store = Store(os.environ.get("TELEMETRY_DB", "data/telemetry.sqlite"))
         self.record = None
         if path := os.environ.get("RECORD"):

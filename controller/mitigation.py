@@ -14,7 +14,7 @@ flagged. Polls during an alarm, or while the host is blocked, tell of the
 attack, not of the host. Until a host has a few such polls it has no usual
 rate, and it isn't blocked: when the traffic has only just started, every host
 that started sending would look as if it rose. The usual rate comes from the
-polls of about the last 14 s (--usual-s): 7 polls at 2 s. With 30 s, a client
+polls of about the last 14 s (--usual-s): 14 polls at 1 s, 7 at 2 s. With 30 s, a client
 that had joined a flash crowd 15 s before still looked quiet, so an attack hidden
 in the crowd got it blocked with the attacker; replayed over dataset v1 (E3), 14 s
 spared every such client and lost no attack. It is kept in seconds, so polling

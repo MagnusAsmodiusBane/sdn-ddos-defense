@@ -5,7 +5,8 @@ it reads command-line options, sets up logging and runs the apps in APPS.
 Set LOG_LEVEL=DEBUG to see every OpenFlow event. Stop it with Ctrl+C.
 
 Telemetry options (any others go to os-ken):
-    --poll SECONDS   how often to read every switch's counters (default 2)
+    --poll SECONDS   how often to read every switch's counters (default 1; 2 until E5 found that every
+                     second blocks attacks twice as fast, for 1-3 more points of a CPU core)
     --db PATH        where feature rows go (default data/telemetry.sqlite)
     --record PATH    also save each poll's raw counters, one JSON line per poll
 
@@ -51,7 +52,7 @@ def stop(signum, frame):
 
 def main() -> None:
     options = argparse.ArgumentParser(add_help=False)
-    options.add_argument("--poll", type=float, default=2.0)
+    options.add_argument("--poll", type=float, default=1.0)
     options.add_argument("--db", default=str(Path(__file__).parent / "data" / "telemetry.sqlite"))
     options.add_argument("--record")
     options.add_argument("--model")
