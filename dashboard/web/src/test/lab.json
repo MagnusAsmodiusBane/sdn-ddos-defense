@@ -1,0 +1,261 @@
+{
+ "nodes": [
+  {
+   "id": "s1",
+   "kind": "switch",
+   "dpid": 1,
+   "role": "core"
+  },
+  {
+   "id": "s5",
+   "kind": "switch",
+   "dpid": 5,
+   "role": "servers"
+  },
+  {
+   "id": "s2",
+   "kind": "switch",
+   "dpid": 2,
+   "role": "access"
+  },
+  {
+   "id": "h1",
+   "kind": "host",
+   "ip": "10.0.0.1",
+   "switch": "s2",
+   "port": 2
+  },
+  {
+   "id": "h2",
+   "kind": "host",
+   "ip": "10.0.0.2",
+   "switch": "s2",
+   "port": 3
+  },
+  {
+   "id": "h3",
+   "kind": "host",
+   "ip": "10.0.0.3",
+   "switch": "s2",
+   "port": 4
+  },
+  {
+   "id": "h4",
+   "kind": "host",
+   "ip": "10.0.0.4",
+   "switch": "s2",
+   "port": 5
+  },
+  {
+   "id": "s3",
+   "kind": "switch",
+   "dpid": 3,
+   "role": "access"
+  },
+  {
+   "id": "h5",
+   "kind": "host",
+   "ip": "10.0.0.5",
+   "switch": "s3",
+   "port": 2
+  },
+  {
+   "id": "h6",
+   "kind": "host",
+   "ip": "10.0.0.6",
+   "switch": "s3",
+   "port": 3
+  },
+  {
+   "id": "h7",
+   "kind": "host",
+   "ip": "10.0.0.7",
+   "switch": "s3",
+   "port": 4
+  },
+  {
+   "id": "h8",
+   "kind": "host",
+   "ip": "10.0.0.8",
+   "switch": "s3",
+   "port": 5
+  },
+  {
+   "id": "s4",
+   "kind": "switch",
+   "dpid": 4,
+   "role": "access"
+  },
+  {
+   "id": "h9",
+   "kind": "host",
+   "ip": "10.0.0.9",
+   "switch": "s4",
+   "port": 2
+  },
+  {
+   "id": "h10",
+   "kind": "host",
+   "ip": "10.0.0.10",
+   "switch": "s4",
+   "port": 3
+  },
+  {
+   "id": "h11",
+   "kind": "host",
+   "ip": "10.0.0.11",
+   "switch": "s4",
+   "port": 4
+  },
+  {
+   "id": "h12",
+   "kind": "host",
+   "ip": "10.0.0.12",
+   "switch": "s4",
+   "port": 5
+  },
+  {
+   "id": "web",
+   "kind": "server",
+   "ip": "10.0.0.100",
+   "switch": "s5",
+   "port": 2
+  },
+  {
+   "id": "udpsvc",
+   "kind": "server",
+   "ip": "10.0.0.101",
+   "switch": "s5",
+   "port": 3
+  }
+ ],
+ "links": [
+  {
+   "id": "s1-s5",
+   "a": "s1",
+   "b": "s5",
+   "dpid": 5,
+   "port": 1,
+   "mbps": 20
+  },
+  {
+   "id": "s2-s1",
+   "a": "s2",
+   "b": "s1",
+   "dpid": 2,
+   "port": 1
+  },
+  {
+   "id": "h1-s2",
+   "a": "h1",
+   "b": "s2",
+   "dpid": 2,
+   "port": 2
+  },
+  {
+   "id": "h2-s2",
+   "a": "h2",
+   "b": "s2",
+   "dpid": 2,
+   "port": 3
+  },
+  {
+   "id": "h3-s2",
+   "a": "h3",
+   "b": "s2",
+   "dpid": 2,
+   "port": 4
+  },
+  {
+   "id": "h4-s2",
+   "a": "h4",
+   "b": "s2",
+   "dpid": 2,
+   "port": 5
+  },
+  {
+   "id": "s3-s1",
+   "a": "s3",
+   "b": "s1",
+   "dpid": 3,
+   "port": 1
+  },
+  {
+   "id": "h5-s3",
+   "a": "h5",
+   "b": "s3",
+   "dpid": 3,
+   "port": 2
+  },
+  {
+   "id": "h6-s3",
+   "a": "h6",
+   "b": "s3",
+   "dpid": 3,
+   "port": 3
+  },
+  {
+   "id": "h7-s3",
+   "a": "h7",
+   "b": "s3",
+   "dpid": 3,
+   "port": 4
+  },
+  {
+   "id": "h8-s3",
+   "a": "h8",
+   "b": "s3",
+   "dpid": 3,
+   "port": 5
+  },
+  {
+   "id": "s4-s1",
+   "a": "s4",
+   "b": "s1",
+   "dpid": 4,
+   "port": 1
+  },
+  {
+   "id": "h9-s4",
+   "a": "h9",
+   "b": "s4",
+   "dpid": 4,
+   "port": 2
+  },
+  {
+   "id": "h10-s4",
+   "a": "h10",
+   "b": "s4",
+   "dpid": 4,
+   "port": 3
+  },
+  {
+   "id": "h11-s4",
+   "a": "h11",
+   "b": "s4",
+   "dpid": 4,
+   "port": 4
+  },
+  {
+   "id": "h12-s4",
+   "a": "h12",
+   "b": "s4",
+   "dpid": 4,
+   "port": 5
+  },
+  {
+   "id": "s5-web",
+   "a": "s5",
+   "b": "web",
+   "dpid": 5,
+   "port": 2
+  },
+  {
+   "id": "s5-udpsvc",
+   "a": "s5",
+   "b": "udpsvc",
+   "dpid": 5,
+   "port": 3
+  }
+ ]
+}

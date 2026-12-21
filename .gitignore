@@ -5,3 +5,5 @@ data/
 *.pcap
 *.db
 *.log
+node_modules/
+dashboard/web/dist/

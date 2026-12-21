@@ -20,6 +20,7 @@ Each run writes data/runs/<name>-seed<seed>-<date>-<time>/:
     normal/       one log per normal client (http_h1.csv, bulk_h8.json, ping_h11.txt, ...)
     flash/        logs of the flash-crowd clients
     logs/         output of every process, for debugging
+    started.json  the scenario and its start time, as it starts (the live dashboard shows it)
     run.json      the scenario, its start and end times, and the git commit
 """
 import argparse
@@ -320,6 +321,7 @@ def execute(net, s, launches, stretches, run_dir):
                 start(launch)
         time.sleep(1)  # let the servers start listening
         t0 = time.time()
+        (run_dir / "started.json").write_text(json.dumps({"scenario": s, "start_time": t0}) + "\n")
         for t in sorted(set(notes) | set(by_time)):
             wait_until(t0, t)
             for text in notes.get(t, []):
