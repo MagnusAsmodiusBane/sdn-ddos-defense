@@ -1,3 +1,26 @@
 {
- "runs": []
+ "runs": [
+  {
+   "file": "demo-seed15-20261221-063834.json",
+   "name": "demo-seed15-20261221-063834",
+   "title": "Demo, seed 15: detector and targeted blocking",
+   "scenario": "demo",
+   "seed": 15,
+   "duration": 600.0,
+   "defense": "Detector and targeted blocking",
+   "recorded": "2026-12-21T06:38:40+00:00",
+   "bytes": 487042
+  },
+  {
+   "file": "demo-seed15-20261221-065039.json",
+   "name": "demo-seed15-20261221-065039",
+   "title": "Demo, seed 15: no defense",
+   "scenario": "demo",
+   "seed": 15,
+   "duration": 600.0,
+   "defense": "No defense",
+   "recorded": "2026-12-21T06:50:45+00:00",
+   "bytes": 466883
+  }
+ ]
 }
