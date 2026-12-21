@@ -1,0 +1,111 @@
+no defense: 3 runs (demo seed 10, demo seed 11, demo seed 9)
+targeted + cap 100: 3 runs (demo seed 10, demo seed 11, demo seed 9)
+
+The parts of demo:
+  syn 80-130 s from h5, 1000 packets/s each, spoofing 10.0.0.250
+  udp 180-230 s from h9, h10, 2000 packets/s each
+  flash crowd 280-330 s: 8 hosts
+  icmp 380-430 s from h9, h12, 300 packets/s each, spoofing random
+  udp 480-530 s from h1, h3, h5, h9, h10, h12, 600 packets/s each
+
+Steady web clients' requests that succeeded (mean over runs):
+                                no defense  targeted + cap 100
+calm                                  100%                100%
+syn                                     5%                 95%
+udp 180-230 s                         100%                100%
+flash crowd                           100%                100%
+icmp                                  100%                100%
+udp 480-530 s                         100%                100%
+after an attack                        98%                100%
+
+95th percentile time of those that succeeded, ms (mean over runs):
+                                no defense  targeted + cap 100
+calm                                     8                   8
+syn                                   1033                   8
+udp 180-230 s                           21                   9
+flash crowd                             12                  12
+icmp                                     9                   8
+udp 480-530 s                           18                   8
+after an attack                          9                   8
+
+UDP requests answered (mean over runs):
+                                no defense  targeted + cap 100
+calm                                  100%                100%
+syn                                   100%                100%
+udp 180-230 s                         100%                100%
+flash crowd                           100%                100%
+icmp                                  100%                100%
+udp 480-530 s                         100%                100%
+after an attack                       100%                100%
+
+Bulk transfer, Mbps, as received (mean over runs):
+                                no defense  targeted + cap 100
+calm                                   3.0                 3.0
+syn                                    3.0                 3.0
+udp 180-230 s                          3.0                 3.0
+flash crowd                            3.0                 3.0
+icmp                                   3.0                 3.0
+udp 480-530 s                          3.0                 3.0
+after an attack                        3.0                 3.0
+
+Seconds from an attack's start to the first alarm (mean over runs):
+                                no defense  targeted + cap 100
+syn                                    4.2                 3.1
+udp 180-230 s                          2.3                 3.2
+icmp                                   2.5                 3.3
+udp 480-530 s                          2.5                 3.3
+
+Alarm windows with no attack going on (mean over runs):
+                                no defense  targeted + cap 100
+calm                                   1.0                 0.0
+flash crowd                            0.7                 0.7
+after an attack                        8.7                 0.0
+
+Seconds from an attack's start to the first block of one of its hosts (mean over runs):
+                                no defense  targeted + cap 100
+syn                                      -                 3.1
+udp 180-230 s                            -                 3.2
+icmp                                     -                 3.3
+udp 480-530 s                            -                 3.3
+
+Blocks of bystanders (mean over runs):
+                                no defense  targeted + cap 100
+calm                                   0.0                 0.0
+syn                                    0.0                 0.0
+udp 180-230 s                          0.0                 0.0
+flash crowd                            0.0                 0.0
+icmp                                   0.0                 0.0
+udp 480-530 s                          0.0                 0.0
+after an attack                        0.0                 0.0
+
+Normal requests that failed while their host was blocked (mean over runs):
+                                no defense  targeted + cap 100
+calm                                   0.0                 0.0
+syn                                    0.0                 0.0
+udp 180-230 s                          0.0                 0.0
+flash crowd                            0.0                 0.0
+icmp                                   0.0                 0.0
+udp 480-530 s                          0.0                 0.0
+after an attack                        0.0                 0.0
+
+Most rules on all switches at once (mean over runs):
+                                no defense  targeted + cap 100
+calm                                 2,528                  66
+syn                                     51                  51
+udp 180-230 s                           66                  66
+flash crowd                             66                  66
+icmp                                24,273               1,311
+udp 480-530 s                          111                 102
+after an attack                     22,685                  48
+
+The controller's highest CPU use, % of one core (mean over runs):
+                                no defense  targeted + cap 100
+calm                                    12                   3
+syn                                      2                   1
+udp 180-230 s                           16                   8
+flash crowd                              1                   2
+icmp                                   121                  12
+udp 480-530 s                           39                  12
+after an attack                        119                   1
+
+Each run's numbers: /home/magnus_bane/sdn-ddos-defense/data/results/e4/e4_parts.csv

@@ -1,0 +1,44 @@
+20 runs, judged at s1, leaving out one of 5 seeds at a time; a suspect sends 100 packets/s or more over its usual rate.
+  seed 1 done
+  seed 2 done
+  seed 3 done
+  seed 4 done
+  seed 5 done
+
+Blocks the alarms would have made, over 20 runs, each judged by detectors that never trained on its seed:
+                               attacks  seconds    bystanders blocked per run, when   crowd windows
+detector                       blocked to block      calm   crowd   after    attack   with an alarm
+threshold                     70 of 80      3.1      0.00   10.90    0.15      0.20            95%
+entropy                       25 of 80      3.7      0.05    9.60    0.10      0.20            68%
+forest                        71 of 80      3.2      0.00    0.00    0.00      0.55             0%
+online                        71 of 80      3.1      0.00    0.00    0.00      0.55             0%
+online + anomaly, at once     71 of 80      3.1      0.00    0.00    0.10      0.55             0%
+online + anomaly, v2 wait     71 of 80      3.1      0.00    0.00    0.10      0.55             0%
+
+crowd: during a flash crowd; after: in the 10 s after an attack; attack: during an attack, a host not in it.
+
+Attacks never blocked, by whether the alarm was on while they ran:
+detector                      alarm on  no alarm
+threshold                           10         0
+entropy                              5        50
+forest                               9         0
+online                               9         0
+online + anomaly, at once            9         0
+online + anomaly, v2 wait            9         0
+
+Attacks online + anomaly, v2 wait never got blocked:
+  stealth's syn at 30 s from h5, 100 packets/s: in 4 of 5 runs, with the alarm on in 4 of them
+  stealth's icmp at 190 s from h9, h12, 30 packets/s each: in 5 of 5 runs, with the alarm on in 5 of them
+
+online + anomaly, v2 wait again, each host's usual rate taken from fewer of its calm polls:
+                               attacks  seconds    bystanders blocked per run, when
+usual rate from                blocked to block      calm   crowd   after    attack
+15 calm polls (as now)        71 of 80      3.1      0.00    0.00    0.10      0.55
+10 calm polls                 71 of 80      3.1      0.00    0.00    0.10      0.30
+7 calm polls                  71 of 80      3.1      0.00    0.00    0.00      0.00
+5 calm polls                  71 of 80      3.1      0.00    0.00    0.05      0.00
+
+Attacks blocked otherwise than with 15 calm polls (as now):
+  none: every memory blocked the same attacks
+
+Every block and every attack: /home/magnus_bane/sdn-ddos-defense/data/results/v1/e3_blocks.csv and /home/magnus_bane/sdn-ddos-defense/data/results/v1/e3_attacks.csv

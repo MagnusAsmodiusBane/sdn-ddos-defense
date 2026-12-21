@@ -1,0 +1,138 @@
+targeted, 14 s memory + cap 100, polling every 1 s: 3 runs (demo seed 12, demo seed 13, demo seed 14)
+targeted, 14 s memory + cap 100: 3 runs (demo seed 12, demo seed 13, demo seed 14)
+targeted, 20 s memory + cap 100, polling every 5 s: 3 runs (demo seed 12, demo seed 13, demo seed 14)
+
+The parts of demo:
+  syn 80-130 s from h5, 1000 packets/s each, spoofing 10.0.0.250
+  udp 180-230 s from h9, h10, 2000 packets/s each
+  flash crowd 280-330 s: 8 hosts
+  icmp 380-430 s from h9, h12, 300 packets/s each, spoofing random
+  udp 480-530 s from h1, h3, h5, h9, h10, h12, 600 packets/s each
+
+How fast (mean over runs):
+polling every   runs  first alarm  first block  web requests ok  the attack that hurt web most
+                         after, s     after, s   during attacks
+1 s                3          1.7          1.9              99%  syn: 97%
+2 s                3          3.6          3.6              97%  syn: 89%
+5 s                3          6.2          7.9              96%  syn: 85%
+
+What it costs (mean over runs):
+polling every    alarm with no attack   controller CPU, % of one core      most rules
+                  going on, s per run    calm  in the busiest attack          at once
+1 s                               0.0       2  5 (icmp)                         1,356
+2 s                               2.0       1  2 (icmp)                         1,411
+5 s                               0.0       0  4 (icmp)                         2,701
+
+Part by part, as E4 shows it, a column per poll interval:
+
+Steady web clients' requests that succeeded (mean over runs):
+                             every 1 s       every 2 s       every 5 s
+calm                              100%            100%            100%
+syn                                97%             89%             85%
+udp 180-230 s                     100%            100%            100%
+flash crowd                       100%            100%            100%
+icmp                              100%            100%            100%
+udp 480-530 s                     100%            100%            100%
+after an attack                   100%            100%            100%
+
+95th percentile time of those that succeeded, ms (mean over runs):
+                             every 1 s       every 2 s       every 5 s
+calm                                 9               8               8
+syn                                 10               8               9
+udp 180-230 s                        9              11              14
+flash crowd                         13              12              12
+icmp                                 8               8               8
+udp 480-530 s                        9               9              12
+after an attack                      9               8               8
+
+UDP requests answered (mean over runs):
+                             every 1 s       every 2 s       every 5 s
+calm                              100%            100%            100%
+syn                               100%            100%            100%
+udp 180-230 s                     100%            100%            100%
+flash crowd                       100%            100%            100%
+icmp                              100%            100%            100%
+udp 480-530 s                     100%            100%            100%
+after an attack                   100%            100%            100%
+
+Bulk transfer, Mbps, as received (mean over runs):
+                             every 1 s       every 2 s       every 5 s
+calm                               3.0             3.0             3.0
+syn                                3.0             3.0             3.0
+udp 180-230 s                      3.0             3.0             3.0
+flash crowd                        3.0             3.0             3.0
+icmp                               3.0             3.0             3.0
+udp 480-530 s                      3.0             3.0             3.0
+after an attack                    3.0             3.0             3.0
+
+Seconds from an attack's start to the first alarm (mean over runs):
+                             every 1 s       every 2 s       every 5 s
+syn                                1.8             3.5             7.4
+udp 180-230 s                      1.9             3.5             5.8
+icmp                               1.5             3.6             5.9
+udp 480-530 s                      1.6             3.6             5.8
+
+Seconds of alarm with no attack going on (mean over runs):
+                             every 1 s       every 2 s       every 5 s
+calm                               0.0             0.0             0.0
+flash crowd                        0.0             2.0             0.0
+after an attack                    0.0             0.0             0.0
+
+Seconds from an attack's start to the first block of one of its hosts (mean over runs):
+                             every 1 s       every 2 s       every 5 s
+syn                                1.8             3.5             7.4
+udp 180-230 s                      1.9             3.5             5.8
+icmp                               2.2             3.6             9.3
+udp 480-530 s                      1.6             3.6             9.2
+
+Blocks of bystanders (mean over runs):
+                             every 1 s       every 2 s       every 5 s
+calm                               0.0             0.0             0.0
+syn                                0.0             0.0             0.0
+udp 180-230 s                      0.0             0.0             0.0
+flash crowd                        0.0             0.0             0.0
+icmp                               0.0             0.0             0.0
+udp 480-530 s                      0.0             0.0             0.0
+after an attack                    0.0             0.0             0.0
+
+Normal requests that failed while their host was blocked (mean over runs):
+                             every 1 s       every 2 s       every 5 s
+calm                               0.0             0.0             0.0
+syn                                0.0             0.0             0.0
+udp 180-230 s                      0.0             0.0             0.0
+flash crowd                        0.0             0.0             0.0
+icmp                               0.0             0.0             0.0
+udp 480-530 s                      0.0             0.0             0.0
+after an attack                    0.0             0.0             0.0
+
+Most rules on all switches at once (mean over runs):
+                             every 1 s       every 2 s       every 5 s
+calm                                68              66              66
+syn                                 51              51              51
+udp 180-230 s                       66              66              66
+flash crowd                         66              66              66
+icmp                             1,356           1,411           2,701
+udp 480-530 s                      102             102             102
+after an attack                     48              48              48
+
+The controller's mean CPU use, % of one core (mean over runs):
+                             every 1 s       every 2 s       every 5 s
+calm                                 2               1               0
+syn                                  3               1               0
+udp 180-230 s                        3               1               1
+flash crowd                          3               1               0
+icmp                                 5               2               4
+udp 480-530 s                        4               1               1
+after an attack                      2               1               0
+
+The controller's highest CPU use, % of one core (mean over runs):
+                             every 1 s       every 2 s       every 5 s
+calm                                12               3               1
+syn                                  9               1               1
+udp 180-230 s                       38               8               5
+flash crowd                          4               1               1
+icmp                                37              13              17
+udp 480-530 s                       48              12               4
+after an attack                      4               1               0
+
+Each run's numbers: /home/magnus_bane/sdn-ddos-defense/data/results/e5/e5_parts.csv

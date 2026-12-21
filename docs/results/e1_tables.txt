@@ -1,0 +1,33 @@
+20 runs, 3,299 windows at s1: attack 1,313, calm 1,147, crowd 330, aftermath 359, straddle 150
+75 attacks in all. Leaving out one of 5 seeds at a time:
+  seed 1: threshold 0 s, entropy 0 s, forest 1 s, online 0 s, online + anomaly 0 s
+  seed 2: threshold 0 s, entropy 0 s, forest 1 s, online 0 s, online + anomaly 0 s
+  seed 3: threshold 0 s, entropy 0 s, forest 1 s, online 0 s, online + anomaly 0 s
+  seed 4: threshold 0 s, entropy 0 s, forest 1 s, online 0 s, online + anomaly 0 s
+  seed 5: threshold 0 s, entropy 0 s, forest 1 s, online 0 s, online + anomaly 0 s
+
+Finding attacks (mean ± standard deviation over 5 folds):
+detector                  recall     precision            F1     delay (s)    missed of 15
+threshold            0.86 ± 0.01   0.78 ± 0.00   0.81 ± 0.00     4.2 ± 1.3       0.0 ± 0.0
+entropy              0.40 ± 0.01   0.70 ± 0.00   0.51 ± 0.01    13.5 ± 0.7       9.0 ± 0.0
+forest               0.99 ± 0.00   1.00 ± 0.00   1.00 ± 0.00     3.2 ± 0.1       0.0 ± 0.0
+online               0.99 ± 0.00   1.00 ± 0.00   1.00 ± 0.00     3.1 ± 0.2       0.0 ± 0.0
+online + anomaly     0.99 ± 0.00   1.00 ± 0.00   1.00 ± 0.00     3.0 ± 0.1       0.0 ± 0.0
+
+Alarms with no attack going on, as % of windows:
+detector                    calm   flash crowd  after attack
+threshold              1.0 ± 0.6    94.8 ± 0.8     8.4 ± 1.4
+entropy                0.3 ± 0.2    67.6 ± 1.4     5.6 ± 2.6
+forest                 0.0 ± 0.0     0.0 ± 0.0     0.8 ± 1.9
+online                 0.0 ± 0.0     0.0 ± 0.0     1.1 ± 2.5
+online + anomaly       0.2 ± 0.4     0.6 ± 0.8    15.6 ± 7.3
+
+Recall by kind of attack (mean over folds):
+detector                    SYN          UDP         ICMP  two at once      stealth
+threshold                  0.79         1.00         0.64         1.00         0.56
+entropy                    0.60         0.48         0.10         0.00         0.35
+forest                     0.99         0.99         0.99         1.00         0.98
+online                     0.99         1.00         0.99         1.00         0.99
+online + anomaly           0.99         1.00         1.00         1.00         0.99
+
+Wrote e1_tables.txt, e1_folds.csv, e1_by_attack.csv and e1_alarms.parquet to /home/magnus_bane/sdn-ddos-defense/data/results/v1
