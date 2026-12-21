@@ -315,10 +315,11 @@ export function statusAt(store: RunStore, pic: Picture, now: number): Status {
   const session = sessionAt(store, now)
   const names = listNames([...new Set(pic.blocks.map((b) => b.host))])
   if (pic.blocks.length && pic.alarm) {
+    const since = now - pic.alarm.start
     return {
       level: 'blocking',
       title: `Blocking ${names}`,
-      detail: `The alarm went off ${fmtDuration(now - pic.alarm.start)} ago. ${dropped(pic.blocks, store)}`,
+      detail: `${since < 1 ? 'The alarm just went off.' : `The alarm went off ${fmtDuration(since)} ago.`} ${dropped(pic.blocks, store)}`,
       truth,
     }
   }

@@ -147,8 +147,10 @@ export function usePlayback(feed: Feed, start: number | null): Playback {
   }
   const following_ = store.mode === 'live' && following
   const shown = following_ && Number.isFinite(store.latest) ? store.latest : now
+  // While a replay plays, only its own frames move nowRef: a render of an older frame landing
+  // late must not pull it back
   useEffect(() => {
-    nowRef.current = shown
+    if (!playing) nowRef.current = shown
   })
   const setNow = useCallback(
     (t: number) => {
@@ -164,8 +166,11 @@ export function usePlayback(feed: Feed, start: number | null): Playback {
   useEffect(() => {
     if (!playing || store.mode !== 'replay') return
     let last = performance.now()
-    let frame = requestAnimationFrame(function step(time) {
-      const next = clamp(nowRef.current + ((time - last) / 1000) * speed)
+    let frame = requestAnimationFrame(function step() {
+      // At most a quarter second a frame: a tab in the background gets no frames, and coming
+      // back to it shouldn't jump the replay ahead
+      const time = performance.now()
+      const next = clamp(nowRef.current + (Math.min(Math.max(time - last, 0), 250) / 1000) * speed)
       last = time
       setNow(next)
       if (next >= (store.duration ?? 0)) setPlaying(false)

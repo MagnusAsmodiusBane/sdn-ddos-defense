@@ -193,13 +193,20 @@ describe('the status line', () => {
     expect(at(79.5)).toMatchObject({ level: 'quiet', title: 'All quiet' })
     expect(at(80.5).level).toBe('quiet') // one flagged window isn't an alarm
     expect(at(81.5)).toMatchObject({ level: 'alarm', title: 'Alarm at the core switch' })
+    expect(at(82.5).detail).toMatch(/^The alarm went off 1\.5 s ago\. /)
     expect(at(90)).toMatchObject({ level: 'blocking', title: 'Blocking h5' })
+    expect(at(90).detail).toMatch(/^The alarm went off 9 s ago\. /)
     expect(at(90).detail).toContain("h5's TCP to web is dropped at s3 port 2")
     expect(at(90).truth).toBe('In the scenario: SYN flood on web from h5, 1,000 packets/s, spoofing 10.0.0.250.')
     expect(at(130.5)).toMatchObject({ level: 'holding' })
     expect(at(130.5).truth).toBe('In the scenario: normal traffic only.')
     expect(at(131.5).level).toBe('quiet')
     expect(at(200).level).toBe('unjudged')
+  })
+  it('says when the block came with the alarm', () => {
+    const s = store({ events: [SYN], verdicts, actions: [[81, 'block', 3, 2, '10.0.0.5', 1012, 2]] })
+    const d = derive(s)
+    expect(statusAt(s, pictureAt(s, d, 81.4), 81.4).detail).toMatch(/^The alarm just went off\. h5's TCP/)
   })
   it('says when nothing guards the network', () => {
     const s = store({ verdicts: [], settings: { ...SESSION, model: null, respond: null, time: 1_800_000_000 - 50 } })

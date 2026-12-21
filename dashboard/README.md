@@ -20,6 +20,11 @@ Once, and again after changing it. It needs Node.js 20.19 or newer (Ubuntu 26.04
     sudo apt install -y nodejs npm
     cd dashboard/web && npm ci && npm run build
 
+Under WSL, npm can time out trying the registry over IPv6. Have Node try IPv4 first, in every
+new terminal too:
+
+    echo 'export NODE_OPTIONS=--dns-result-order=ipv4first' >> ~/.bashrc && source ~/.bashrc
+
 ## Watch live
 
 Start the controller, then the dashboard, then open http://localhost:8000:
