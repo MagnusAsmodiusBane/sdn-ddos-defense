@@ -7,3 +7,6 @@ data/
 *.log
 node_modules/
 dashboard/web/dist/
+
+# Notes kept in this folder but not published: the design plan, interview notes and interview guide
+docs/private/
