@@ -74,8 +74,144 @@ forwarding traffic and recording it. Both replays are on the site.
 
 No alarm went off outside the attacks, and no normal host was blocked. h1 and h3 browse the
 web as well as joining the low-rate flood: their blocks dropped only their UDP to udpsvc, and
-every web request was answered. One run is one example; the experiments in
-[experiments/](experiments) measure the same things across seeds and scenarios.
+every web request was answered. One run is one example; the experiments below measure the same
+things across seeds and scenarios.
+
+## Experiments
+
+E1, E2, E3 and E6 use dataset v1: 20 runs (the smoke, demo, mixed and stealth scenarios on
+seeds 1 to 5), 3,299 two-second windows at the core switch s1 and 75 attacks. Each leaves one
+seed out at a time: the detectors train on four seeds and are tested on the fifth, five times
+over, and the tables give the mean over those five. E4 and E5 are live runs on seeds the
+detector never saw. Every table and plot is in [docs/results](docs/results), and the scripts
+that made them are in [experiments/](experiments).
+
+### E1: which detector works best?
+
+Five detectors on the attack kinds they trained on. The online ones also learn while testing,
+from 20% of the test seed's labels, each 30 s late.
+
+| Detector | F1 | Seconds to the first alarm | Flash-crowd windows with an alarm | Windows in the 10 s after an attack with an alarm |
+| --- | --- | --- | --- | --- |
+| Packets/s threshold | 0.81 | 4.2 | 95% | 8% |
+| Entropy of sources and destinations | 0.51 | 13.5 | 68% | 6% |
+| Random forest | 1.00 | 3.2 | 0% | 1% |
+| Online forest (river's Adaptive Random Forest) | 1.00 | 3.1 | 0% | 1% |
+| Online forest and anomaly score | 1.00 | 3.0 | 0.6% | 16% |
+
+On attacks like the ones they learned, the three learned detectors are close to perfect. A
+threshold catches attacks too, but it would raise the alarm through almost every flash crowd.
+The anomaly score's cost shows in the last column: just after an attack, the leftover flow rules
+look unusual.
+
+### E2: what about attacks they never trained on?
+
+The detectors train without any UDP or low-rate attack, so 10 of each test seed's 15 attacks are
+new to them. Each held-out seed is replayed in time order.
+
+| Detector | Share of known attacks' windows caught | Share of new attacks' windows caught | Flash-crowd windows with an alarm |
+| --- | --- | --- | --- |
+| Packets/s threshold | 0.95 | 0.70 | 89% |
+| Entropy of sources and destinations | 0.60 | 0.30 | 64% |
+| Random forest | 0.96 | 0.03 | 0% |
+| Online forest | 0.95 | 0.11 | 6% |
+| Online forest and anomaly score | 0.99 | 0.70 | 8% |
+
+The forests miss almost every new attack. The anomaly score catches as much of them as the
+threshold does, with 8% of flash-crowd windows flagged against the threshold's 89%, which is why
+the controller runs the online forest and the anomaly score together. How much it catches
+depends on its cutoff, set at the 99th percentile of the anomaly scores of normal training
+windows, leaving out the 10 s after each attack: on held-out seed 1 the cutoff came out at 0.86
+and it caught 14% of the new attacks' windows; on seed 2, 0.76 and 84%.
+
+![E2: anomaly scores and every detector's alarms on two held-out seeds](docs/results/e2_timeline.png)
+
+Moving the cutoff trades new attacks caught against flash crowds flagged, held-out seed by seed:
+
+![E2 replayed with other cutoffs](docs/results/e2_cutoffs.png)
+
+### E6: how many labels does online learning need?
+
+E2's test again, with the online detectors given labels for all, 20%, 5% or none of the test
+seed's windows, arriving 10, 30 or 60 s late.
+
+![E6: new-attack windows caught for each share of labels and delay](docs/results/e6_labels.png)
+
+With no labels, the online forest learns nothing new and catches none of the new attacks; with
+every label 10 s late it catches 71% of their windows. The anomaly score needs no labels: with
+it, 70% are caught without any, and 86% with every label 10 s late. Turning off the forest's
+drift detection, which replaces trees that stop fitting, drops it to 14% even with every label.
+Live, there are no labels, so the controller runs the online forest and the anomaly score as
+trained.
+
+### E3: would the alarms block innocent hosts?
+
+Each detector's alarms on the held-out seeds, replayed through the controller's own blocker on
+the port counters stored for each run.
+
+| Detector | Attacks blocked | Seconds to block | Innocent hosts blocked per run, in a flash crowd |
+| --- | --- | --- | --- |
+| Packets/s threshold | 70 of 80 | 3.1 | 10.9 |
+| Entropy of sources and destinations | 25 of 80 | 3.7 | 9.6 |
+| Random forest | 71 of 80 | 3.2 | 0 |
+| Online forest | 71 of 80 | 3.1 | 0 |
+| Online forest and anomaly score | 71 of 80 | 3.1 | 0 |
+
+The threshold would block about 11 legitimate clients per flash crowd; the learned detectors
+block none. The 9 attacks never blocked are stealth's low-rate SYN flood (100
+packets/s) and ICMP flood (30 packets/s from each of two hosts): the alarm was on, but the
+blocker only blocks a host sending at least 100 packets/s more than its usual rate. Taking a
+host's usual rate from its last 7 calm polls instead of 15 also removed the last innocent blocks,
+0.55 per run during attacks, with the same 71 attacks blocked, so the controller now remembers
+14 s.
+
+### E4: does blocking help normal users?
+
+The full defense live, against the same scenario with no defense, three runs each on fresh seeds.
+
+| Live runs, mean of 3 | No defense | Targeted blocking |
+| --- | --- | --- |
+| Web requests answered during the SYN flood (demo, seeds 9 to 11) | 5% | 95% |
+| Web requests answered during the UDP flood (mixed, seeds 9 to 11) | 54% | 92% |
+| Web requests answered during the SYN flood (mixed) | 6% | 91% |
+| Most rules on the switches during the ICMP flood (demo) | 24,273 | 1,311 |
+| The controller's highest CPU use during the ICMP flood (demo) | 121% of a core | 12% |
+| Innocent hosts blocked (all runs) | - | 0 |
+
+An earlier version blocked everything a blocked host sent. On demo seeds 6 to 8 that cost
+legitimate users: 2.3 flash-crowd clients blocked per run, and during the low-rate flood only 56%
+of web requests answered, because h1 and h3 browse the web too. Dropping only the attack's
+protocol to its target brought both back to none and 100%.
+
+### E5: how often should the controller poll?
+
+The full defense polling the switches every 1, 2 or 5 s, on demo seeds 12 to 14.
+
+| Polling | Seconds to the first block | Web requests answered during the SYN flood | Controller CPU in calm traffic | Most rules, during the ICMP flood |
+| --- | --- | --- | --- | --- |
+| Every second | 1.9 | 97% | 2% of a core | 1,356 |
+| Every 2 s | 3.6 | 89% | 1% | 1,411 |
+| Every 5 s | 7.9 | 85% | 0% | 2,701 |
+
+Polling every second blocked twice as fast, for 1 to 3 more points of a CPU core, so the
+controller now polls every second. On mixed seeds 9 to 11 it blocked in 1.8 s against 4.0 s, and kept 96% of web
+requests through the SYN flood against 91%. At first, judging a host on a single 1 s poll got one
+busy flash-crowd client blocked in a third of the runs; judging hosts over their last 2 s brought
+that to none.
+
+## Limits
+
+- **Low-rate attackers can't be singled out.** In E3 the alarm stayed on through stealth's
+  floods of 30 to 100 packets/s per host, but none of them rose 100 packets/s above its usual
+  rate. A lower bar would block flash-crowd clients first: their rates rose by 106 to 225
+  packets/s.
+- **The anomaly score flags the seconds after an attack.** The leftover flow rules look unusual
+  (16% of those windows in E1). No host is sending hard then, so nobody gets blocked: in E4's
+  live runs the targeted blocker blocked no innocent host.
+- **The detector learned 2 s windows** but now judges 1 s ones. It caught every attack in E5
+  with no false block; retraining on 1 s windows would be the next step.
+- **Everything runs on one laptop.** Floods are thousands of packets/s from hping3, not line
+  rate, and the switches are Open vSwitch in software.
 
 ## Run it
 
@@ -136,5 +272,6 @@ controller/   the os-ken apps: forwarding, telemetry, live detection, blocking, 
 ml/           the dataset export, the detectors, scoring, training and the live check
 experiments/  E1 to E6
 dashboard/    the live service, the run exporter and the React page
+docs/         the README's GIF, and every experiment's printed tables and plots
 tests/        the unit tests, run by GitHub Actions on every push
 ```
