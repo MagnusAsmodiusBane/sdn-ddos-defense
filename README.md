@@ -275,3 +275,10 @@ dashboard/    the live service, the run exporter and the React page
 docs/         the README's GIF, and every experiment's printed tables and plots
 tests/        the unit tests, run by GitHub Actions on every push
 ```
+
+## Author and licence
+
+Swastik Bhardwaj ([MagnusAsmodiusBane](https://github.com/MagnusAsmodiusBane) on GitHub).
+
+Released under the [MIT licence](LICENSE): you may use, modify and share the
+code, provided the copyright notice is kept.
